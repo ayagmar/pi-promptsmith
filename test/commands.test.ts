@@ -999,9 +999,10 @@ void test("hung enhancement times out and leaves the editor unchanged", async ()
 });
 
 void test("quick config commands save valid values and reject others with their usage", async () => {
-  const saved: [string, Partial<PromptsmithSettings>][] = [
+  const saved: [string, Partial<PromptsmithSettings>, Partial<PromptsmithSettings>?][] = [
     ["mode execution-contract", { rewriteMode: "execution-contract" }],
     ["mode plain", { rewriteMode: "plain" }],
+    ["mode auto", { rewriteMode: "auto" }, { rewriteMode: "plain" }],
     ["family gemini", { targetFamilyMode: "gemini" }],
     ["status-bar on", { statusBarEnabled: true }],
     ["auto-send on", { autoSendEnhancedPrompt: true }],
@@ -1009,8 +1010,9 @@ void test("quick config commands save valid values and reject others with their 
     ["strength light", { rewriteStrength: "light" }],
     ["timeout 12", { enhancementTimeoutMs: 12_000 }],
   ];
-  for (const [command, expected] of saved) {
+  for (const [command, expected, initial = {}] of saved) {
     const runtime = createRuntimeState();
+    runtime.replaceSettings({ ...DEFAULT_SETTINGS, ...initial });
     const ctx = createCommandContext({ model: createModel() });
     await handlePromptsmithCommand(
       command,

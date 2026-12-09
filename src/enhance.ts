@@ -122,8 +122,8 @@ export async function enhanceEditorDraft(
     throw new Error("Promptsmith is already enhancing the editor draft.");
   }
 
-  services.refreshStatus(ctx);
   try {
+    services.refreshStatus(ctx);
     const result = await runEnhancement(ctx, runtime, settings, draft, split, services);
     if (result.kind !== "ready") {
       runtime.rememberEnhancementAttempt(result.attempt);
