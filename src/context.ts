@@ -1,5 +1,11 @@
-import type { Api, AssistantMessage, Model, UserMessage } from "@earendil-works/pi-ai";
-import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import {
+  type Api,
+  type AssistantMessage,
+  contentText,
+  type Model,
+  type UserMessage,
+} from "@earendil-works/pi-ai";
+import { type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   DEFAULT_OUTPUT_RESERVE_TOKENS,
   ESTIMATED_FIXED_PROMPT_OVERHEAD_TOKENS,
@@ -9,11 +15,11 @@ import {
   MAX_RECENT_CONVERSATION_TOKENS,
 } from "./constants.js";
 import { analyzeDraftIntent } from "./intent.js";
-import type {
-  BuildPromptContextOptions,
-  ConversationExcerpt,
-  ProjectMetadata,
-  PromptsmithContextPayload,
+import {
+  type BuildPromptContextOptions,
+  type ConversationExcerpt,
+  type ProjectMetadata,
+  type PromptsmithContextPayload,
 } from "./types.js";
 
 export async function buildPromptContext(
@@ -47,11 +53,15 @@ export async function buildPromptContext(
   }
 
   let recentConversation: ConversationExcerpt[] = [];
-  const branchEntries = settings.includeRecentConversation ? ctx.sessionManager.getBranch() : [];
-  const hasConversationHistory = hasConversationMessages(branchEntries);
+  // The projection is what the model sees on this branch: it applies compaction
+  // and context edits, so omitted or replaced content never reaches the enhancer.
+  const contextMessages = settings.includeRecentConversation
+    ? ctx.sessionManager.buildSessionProjection().messages
+    : [];
+  const hasConversationHistory = hasConversationMessages(contextMessages);
   if (settings.includeRecentConversation && remainingOptionalBudget > 0) {
     recentConversation = buildRecentConversationExcerpts(
-      branchEntries,
+      contextMessages,
       Math.min(MAX_RECENT_CONVERSATION_TOKENS, remainingOptionalBudget)
     );
     if (recentConversation.length === 0 && hasConversationHistory) {
@@ -76,19 +86,20 @@ export async function buildPromptContext(
   };
 }
 
-export function buildRecentConversationExcerpts(
-  entries: SessionEntry[],
+type ContextMessage = ReturnType<
+  ExtensionContext["sessionManager"]["buildSessionProjection"]
+>["messages"][number];
+
+function buildRecentConversationExcerpts(
+  messages: readonly ContextMessage[],
   tokenBudget: number
 ): ConversationExcerpt[] {
   const selected: ConversationExcerpt[] = [];
   let remainingBudget = tokenBudget;
 
-  for (let index = entries.length - 1; index >= 0; index -= 1) {
-    const entry = entries[index];
-    if (entry?.type !== "message") continue;
-
-    const message = entry.message;
-    if (!isConversationMessage(message)) {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (!message || !isConversationMessage(message)) {
       continue;
     }
 
@@ -103,7 +114,7 @@ export function buildRecentConversationExcerpts(
       break;
     }
 
-    selected.push({ role: message.role, text, tokens, timestamp: message.timestamp });
+    selected.push({ role: message.role, text });
     remainingBudget -= tokens;
 
     if (selected.length >= MAX_CONVERSATION_MESSAGES) {
@@ -115,43 +126,21 @@ export function buildRecentConversationExcerpts(
 }
 
 function extractMessageText(message: UserMessage | AssistantMessage): string {
-  if (message.role === "user") {
-    if (typeof message.content === "string") {
-      return normalizeExcerptText(message.content);
-    }
-
-    return normalizeExcerptText(
-      message.content
-        .filter((part): part is { type: "text"; text: string } => part.type === "text")
-        .map((part) => part.text)
-        .join("\n")
-    );
-  }
-
-  if (message.stopReason === "aborted") {
+  if (message.role === "assistant" && message.stopReason === "aborted") {
     return "";
   }
 
-  return normalizeExcerptText(
-    message.content
-      .filter((part): part is { type: "text"; text: string } => part.type === "text")
-      .map((part) => part.text)
-      .join("\n")
-  );
+  return normalizeExcerptText(contentText(message.content));
 }
 
-type SessionMessage = Extract<SessionEntry, { type: "message" }>["message"];
-
-function isConversationMessage(message: SessionMessage): message is UserMessage | AssistantMessage {
+// System messages (pi 1.0 persists them in the session), tool results, summaries
+// and custom messages are not part of the user/assistant exchange.
+function isConversationMessage(message: ContextMessage): message is UserMessage | AssistantMessage {
   return message.role === "user" || message.role === "assistant";
 }
 
-function hasConversationMessages(entries: SessionEntry[]): boolean {
-  return entries.some(
-    (entry) =>
-      entry?.type === "message" &&
-      (entry.message.role === "user" || entry.message.role === "assistant")
-  );
+function hasConversationMessages(messages: readonly ContextMessage[]): boolean {
+  return messages.some(isConversationMessage);
 }
 
 async function buildProjectMetadata(
@@ -174,6 +163,12 @@ function estimateProjectMetadataTokens(metadata: ProjectMetadata): number {
 }
 
 function computeSafeInputBudget(model: Model<Api>): number {
+  // Virtual models (pi 1.0 routers) may not declare a context window and report 0.
+  // The routed model is unknown here, so leave the size check to the provider.
+  if (model.contextWindow <= 0) {
+    return Number.POSITIVE_INFINITY;
+  }
+
   const outputReserve = Math.min(
     MAX_OUTPUT_RESERVE_TOKENS,
     Math.max(DEFAULT_OUTPUT_RESERVE_TOKENS, Math.floor(model.maxTokens / 2))

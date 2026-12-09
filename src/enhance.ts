@@ -1,18 +1,24 @@
 import { clearTimeout, setTimeout } from "node:timers";
-import type {
-  Api,
-  AssistantMessage,
-  Context,
-  Model,
-  ProviderStreamOptions,
+import {
+  type Api,
+  type AssistantMessage,
+  type Context,
+  contentText,
+  getSupportedThinkingLevels,
+  type Model,
+  type ModelsSimpleStreamOptions,
+  type ThinkingLevel,
 } from "@earendil-works/pi-ai";
-import { ENHANCER_MAX_OUTPUT_TOKENS } from "./constants.js";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { BorderedLoader } from "@earendil-works/pi-coding-agent";
+import {
+  BorderedLoader,
+  type ExtensionAPI,
+  type ExtensionContext,
+  type ModelRegistry,
+} from "@earendil-works/pi-coding-agent";
+import { ENHANCER_MAX_OUTPUT_TOKENS, ENHANCER_REASONING_HEADROOM_TOKENS } from "./constants.js";
 import { buildPromptContext } from "./context.js";
-import { resolveEditorDraft } from "./editor-draft.js";
-import { resolveEnhancerModel } from "./model-selection.js";
 import { resolveTargetFamily } from "./model-routing.js";
+import { resolveEnhancerModel } from "./model-selection.js";
 import {
   buildSentinelReminder,
   describeInvalidModelOutputReason,
@@ -20,13 +26,13 @@ import {
   type PromptsmithInvalidModelOutputError,
   parseEnhancedPrompt,
 } from "./parser.js";
-import type { PromptsmithRuntimeState } from "./state.js";
+import { type PromptsmithRuntimeState } from "./state.js";
 import { buildClaudeStrategyRequest } from "./strategies/claude.js";
 import { buildGptStrategyRequest } from "./strategies/gpt.js";
-import type {
-  EnhancementPreparation,
-  PromptsmithEnhancementAttempt,
-  PromptsmithSettings,
+import {
+  type EnhancementPreparation,
+  type PromptsmithEnhancementAttempt,
+  type PromptsmithSettings,
 } from "./types.js";
 import {
   detectRuntimeSupport,
@@ -34,13 +40,24 @@ import {
   requireNonEmptyDraft,
 } from "./validation.js";
 
-export type CompleteOptions = ProviderStreamOptions;
+export type CompleteOptions = ModelsSimpleStreamOptions;
 
 export type CompleteFn = (
   model: Model<Api>,
   context: Context,
   options?: CompleteOptions
 ) => Promise<AssistantMessage>;
+
+/**
+ * Default enhancer transport: pi's model registry resolves auth per request
+ * (API keys, OAuth refresh, models.json headers, base URLs) and routes virtual
+ * models to a physical one. Provider failures resolve with stopReason "error".
+ */
+export function createModelRegistryCompleteFn(
+  modelRegistry: Pick<ModelRegistry, "streamSimple">
+): CompleteFn {
+  return (model, context, options) => modelRegistry.streamSimple(model, context, options).result();
+}
 
 export interface EnhancementServices {
   completeFn: CompleteFn;
@@ -74,7 +91,8 @@ export async function enhanceEditorDraft(
   const settings = runtime.getSettings();
   ensureEnhancementEnabled(settings);
 
-  const draft = await resolveEditorDraft(ctx, services.exec);
+  // Pi expands paste markers here, as it does when the prompt is submitted.
+  const draft = ctx.ui.getEditorText();
   requireNonEmptyDraft(draft);
 
   if (!runtime.tryStartEnhancement()) {
@@ -85,6 +103,7 @@ export async function enhanceEditorDraft(
 
   let attempt: PromptsmithEnhancementAttempt | undefined;
   let preparation: EnhancementPreparation | undefined;
+  let editorUpdated = false;
   const tracker: EnhancementAttemptTracker = {
     retryUsed: false,
     recoveredAfterRetry: false,
@@ -131,10 +150,11 @@ export async function enhanceEditorDraft(
     attempt = buildEnhancementAttempt(prepared, tracker, "success");
     runtime.undo.store(draft);
 
-    const autoSendResult = sendEnhancedPromptIfConfigured(ctx, settings, finalText, services);
+    const autoSendResult = await sendEnhancedPromptIfConfigured(ctx, settings, finalText, services);
     if (!autoSendResult.sent) {
       ctx.ui.setEditorText(finalText);
     }
+    editorUpdated = true;
 
     ctx.ui.notify(buildSuccessMessage(tracker, autoSendResult.sent), "info");
     if (autoSendResult.error) {
@@ -166,6 +186,9 @@ export async function enhanceEditorDraft(
 
     throw error;
   } finally {
+    if (!editorUpdated) {
+      restoreEditorDraft(ctx, draft);
+    }
     if (attempt) {
       runtime.rememberEnhancementAttempt(attempt);
     }
@@ -181,7 +204,7 @@ async function prepareEnhancement(
   services: Pick<EnhancementServices, "exec">
 ): Promise<EnhancementPreparation> {
   const resolvedTargetFamily = resolveTargetFamily(settings, ctx.model);
-  const enhancerModel = await resolveEnhancerModel(
+  const enhancerModel = resolveEnhancerModel(
     settings,
     resolvedTargetFamily.family,
     ctx.model,
@@ -272,8 +295,10 @@ async function generateEnhancedPrompt(
       return null;
     }
 
+    const primaryText = extractTextResponse(primaryResponse);
+
     try {
-      return parseEnhancedAssistantResponse(primaryResponse);
+      return parseEnhancedPrompt(primaryText);
     } catch (error) {
       if (!isInvalidModelOutputError(error)) {
         throw error;
@@ -294,8 +319,10 @@ async function generateEnhancedPrompt(
         return null;
       }
 
+      const retryText = extractTextResponse(retryResponse);
+
       try {
-        const parsed = parseEnhancedAssistantResponse(retryResponse);
+        const parsed = parseEnhancedPrompt(retryText);
         tracker.recoveredAfterRetry = true;
         return parsed;
       } catch (retryError) {
@@ -308,9 +335,12 @@ async function generateEnhancedPrompt(
           buildInvalidModelOutputFailureMessage(
             preparation.enhancerModel.label,
             error,
-            primaryResponse,
+            primaryText,
             retryError,
-            retryResponse
+            retryText,
+            primaryResponse.stopReason === "length" || retryResponse.stopReason === "length"
+              ? getOutputTokenLimit(preparation.enhancerModel.model)
+              : undefined
           )
         );
       }
@@ -365,10 +395,6 @@ async function runCompletion(
     throw createCompletionStopReasonError(preparation.enhancerModel.label, response);
   }
 
-  if (response.stopReason === "toolUse") {
-    throw createCompletionStopReasonError(preparation.enhancerModel.label, response);
-  }
-
   return response;
 }
 
@@ -376,91 +402,31 @@ function buildCompletionOptions(
   preparation: EnhancementPreparation,
   requestSignal: AbortSignal
 ): CompleteOptions {
-  const { apiKey, headers } = preparation.enhancerModel.requestAuth;
-
+  const model = preparation.enhancerModel.model;
+  const reasoning = getRequiredReasoningLevel(model);
   return {
-    ...(typeof apiKey === "string" ? { apiKey } : {}),
-    ...(headers ? { headers } : {}),
-    ...buildGptCompletionOptions(preparation.enhancerModel.model),
-    ...buildProviderCompatibilityOptions(preparation.enhancerModel.model),
     signal: requestSignal,
-    maxTokens: Math.min(preparation.enhancerModel.model.maxTokens, ENHANCER_MAX_OUTPUT_TOKENS),
+    maxTokens: getOutputTokenLimit(model),
+    ...(reasoning ? { reasoning } : {}),
   };
 }
 
-function buildGptCompletionOptions(model: Model<Api>): CompleteOptions {
-  if (!isGptModel(model)) {
-    return {};
-  }
-
-  return model.api === "openai-codex-responses" ? { textVerbosity: "low" } : {};
+/**
+ * Without a reasoning option pi-ai turns thinking off. Some models cannot turn it
+ * off, so the provider's default effort applies and, on OpenAI-style APIs, its
+ * reasoning tokens use up the output budget. Ask those models for their lowest level.
+ */
+function getRequiredReasoningLevel(model: Model<Api>): ThinkingLevel | undefined {
+  const lowest = getSupportedThinkingLevels(model)[0];
+  return lowest === undefined || lowest === "off" ? undefined : lowest;
 }
 
-function isGptModel(model: Model<Api>): boolean {
-  const provider = model.provider.toLowerCase();
-  const id = model.id.toLowerCase();
-  return (
-    provider === "openai" ||
-    provider === "openai-codex" ||
-    id.startsWith("gpt") ||
-    /^o[1-9]/.test(id)
-  );
-}
-
-function buildProviderCompatibilityOptions(model: Model<Api>): CompleteOptions {
-  if (isOpenRouterMiniMaxModel(model)) {
-    return { onPayload: normalizeOpenRouterMiniMaxPayload };
-  }
-
-  return {};
-}
-
-function isOpenRouterMiniMaxModel(model: Model<Api>): boolean {
-  return (
-    model.provider.toLowerCase() === "openrouter" && model.id.toLowerCase().startsWith("minimax/")
-  );
-}
-
-function normalizeOpenRouterMiniMaxPayload(payload: unknown): unknown {
-  if (!isRecord(payload)) {
-    return undefined;
-  }
-
-  let changed = false;
-  const next: Record<string, unknown> = { ...payload };
-
-  if (Array.isArray(next.messages)) {
-    const rawMessages: unknown[] = next.messages;
-    const messages = rawMessages.map((message) => {
-      if (!isRecord(message) || message.role !== "developer") {
-        return message;
-      }
-
-      changed = true;
-      return { ...message, role: "system" };
-    });
-
-    if (changed) {
-      next.messages = messages;
-    }
-  }
-
-  if (next.max_completion_tokens !== undefined && next.max_tokens === undefined) {
-    next.max_tokens = next.max_completion_tokens;
-    delete next.max_completion_tokens;
-    changed = true;
-  }
-
-  if (next.store === false) {
-    delete next.store;
-    changed = true;
-  }
-
-  return changed ? next : undefined;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+function getOutputTokenLimit(model: Model<Api>): number {
+  const limit = getRequiredReasoningLevel(model)
+    ? ENHANCER_MAX_OUTPUT_TOKENS + ENHANCER_REASONING_HEADROOM_TOKENS
+    : ENHANCER_MAX_OUTPUT_TOKENS;
+  // Virtual models (pi 1.0 routers) may not declare a limit and report 0.
+  return model.maxTokens > 0 ? Math.min(model.maxTokens, limit) : limit;
 }
 
 function buildRetryRequest(request: Context): Context {
@@ -510,19 +476,21 @@ function buildEnhancementAttempt(
 }
 
 function buildSuccessMessage(tracker: EnhancementAttemptTracker, autoSent: boolean): string {
-  const action = autoSent ? "enhanced and sent the refined prompt" : "enhanced the current draft";
+  const action = autoSent
+    ? "enhanced and submitted the refined prompt"
+    : "enhanced the current draft";
 
   return tracker.recoveredAfterRetry
     ? `Promptsmith ${action} after retrying the model output format once.`
     : `Promptsmith ${action}.`;
 }
 
-function sendEnhancedPromptIfConfigured(
+async function sendEnhancedPromptIfConfigured(
   ctx: ExtensionContext,
   settings: PromptsmithSettings,
   finalText: string,
   services: Pick<EnhancementServices, "sendUserMessage">
-): { sent: boolean; error?: string } {
+): Promise<{ sent: boolean; error?: string }> {
   if (!settings.autoSendEnhancedPrompt) {
     return { sent: false };
   }
@@ -534,41 +502,66 @@ function sendEnhancedPromptIfConfigured(
     };
   }
 
+  // pi.sendUserMessage() returns void and reports a rejected send only as an
+  // extension error, after the editor has been cleared. Check what pi's prompt()
+  // requires up front so the refined prompt is not lost.
+  const blocker = await findAutoSendBlocker(ctx);
+  if (blocker) {
+    return {
+      sent: false,
+      error: `Promptsmith left the refined prompt in the editor because ${blocker}`,
+    };
+  }
+
   try {
     if (ctx.isIdle()) {
       services.sendUserMessage(finalText);
     } else {
       services.sendUserMessage(finalText, { deliverAs: settings.autoSendBusyBehavior });
     }
-
-    ctx.ui.setEditorText("");
-    return { sent: true };
   } catch (error) {
+    // Defensive: pi reports send failures asynchronously, but a synchronous throw
+    // must still leave the refined prompt in the editor.
     return {
       sent: false,
       error: `Promptsmith refined the draft, but auto-send failed: ${error instanceof Error ? error.message : String(error)}`,
     };
   }
+
+  ctx.ui.setEditorText("");
+  return { sent: true };
+}
+
+async function findAutoSendBlocker(ctx: ExtensionContext): Promise<string | undefined> {
+  const model = ctx.model;
+  if (!model) {
+    return "no Pi model is selected to send it to.";
+  }
+
+  // While pi is busy the prompt is queued before pi checks auth.
+  if (!ctx.isIdle() || ctx.modelRegistry.hasConfiguredAuth(model)) {
+    return undefined;
+  }
+
+  // pi also accepts auth that is only resolved at request time, so only refuse
+  // when resolving it fails too.
+  const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
+  return auth.ok
+    ? undefined
+    : `${model.provider}/${model.id} has no usable credentials: ${auth.error}`;
 }
 
 function createCompletionStopReasonError(
   enhancerModelLabel: string,
   response: AssistantMessage
 ): Error {
-  if (response.stopReason === "error") {
-    const providerError = response.errorMessage?.trim();
-    return new Error(
-      [
-        `Promptsmith enhancer model ${enhancerModelLabel} request failed before returning an enhanced prompt.`,
-        providerError ? `Provider error: ${providerError}` : "Provider error: no details returned.",
-        `Response preview: ${formatAssistantResponsePreview(response)}`,
-        "Try /promptsmith status to inspect the current enhancer configuration or switch enhancer models.",
-      ].join("\n")
-    );
-  }
-
+  const providerError = response.errorMessage?.trim();
   return new Error(
-    `Promptsmith enhancer model ${enhancerModelLabel} stopped with ${response.stopReason} before returning an enhanced prompt.`
+    [
+      `Promptsmith enhancer model ${enhancerModelLabel} request failed before returning an enhanced prompt.`,
+      providerError ? `Provider error: ${providerError}` : "Provider error: no details returned.",
+      "Try /promptsmith status to inspect the current enhancer configuration or switch enhancer models.",
+    ].join("\n")
   );
 }
 
@@ -582,33 +575,23 @@ function buildInvalidModelOutputFailureSummary(
 function buildInvalidModelOutputFailureMessage(
   enhancerModelLabel: string,
   primaryError: PromptsmithInvalidModelOutputError,
-  primaryResponse: AssistantMessage,
+  primaryText: string,
   retryError: PromptsmithInvalidModelOutputError,
-  retryResponse: AssistantMessage
+  retryText: string,
+  outputLimitHit: number | undefined
 ): string {
   return [
     `Promptsmith enhancer model ${enhancerModelLabel} returned invalid output twice.`,
     `Primary failure: ${describeInvalidModelOutputReason(primaryError.reason)}.`,
     `Retry failure: ${describeInvalidModelOutputReason(retryError.reason)}.`,
+    ...(outputLimitHit !== undefined
+      ? [`The response stopped at the ${outputLimitHit}-token output limit (stop reason: length).`]
+      : []),
     `Expected exactly one sentinel block: ${buildSentinelReminder()}`,
-    `Primary response preview: ${formatAssistantResponsePreview(primaryResponse)}`,
-    `Retry response preview: ${formatAssistantResponsePreview(retryResponse)}`,
+    `Primary response preview: ${formatModelOutputPreview(primaryText)}`,
+    `Retry response preview: ${formatModelOutputPreview(retryText)}`,
     "Try /promptsmith status to inspect the current enhancer configuration or switch to a more format-reliable enhancer model.",
   ].join("\n");
-}
-
-function formatAssistantResponsePreview(response: AssistantMessage): string {
-  const text = extractTextResponse(response);
-  if (text) {
-    return formatModelOutputPreview(text);
-  }
-
-  const thinkingText = extractThinkingResponse(response);
-  if (thinkingText) {
-    return formatEmptyResponsePreview(response, "received thinking-only content");
-  }
-
-  return formatEmptyResponsePreview(response);
 }
 
 function formatModelOutputPreview(text: string, maxLength = 220): string {
@@ -620,15 +603,16 @@ function formatModelOutputPreview(text: string, maxLength = 220): string {
   return normalized.length <= maxLength ? normalized : `${normalized.slice(0, maxLength - 1)}…`;
 }
 
-function formatEmptyResponsePreview(response: AssistantMessage, note?: string): string {
-  const details = [
-    response.stopReason !== "stop" ? `stop reason: ${response.stopReason}` : "",
-    note,
-  ]
-    .filter(Boolean)
-    .join("; ");
-
-  return details ? `<empty response; ${details}>` : "<empty response>";
+/**
+ * When the loader closes, pi's ctx.ui.custom() puts the editor's collapsed text
+ * back with setText(), which empties the editor's paste registry: a pasted block
+ * is left behind as literal "[paste #1 +40 lines]" text and its content is gone.
+ * Put the expanded draft back so a cancelled or failed run loses nothing.
+ */
+function restoreEditorDraft(ctx: ExtensionContext, draft: string): void {
+  if (ctx.ui.getEditorText() !== draft) {
+    ctx.ui.setEditorText(draft);
+  }
 }
 
 async function previewEnhancedPrompt(
@@ -638,50 +622,8 @@ async function previewEnhancedPrompt(
   return ctx.ui.editor("Review enhanced prompt", enhancedPrompt);
 }
 
-function parseEnhancedAssistantResponse(response: AssistantMessage): string {
-  const text = extractTextResponse(response);
-
-  try {
-    return parseEnhancedPrompt(text);
-  } catch (error) {
-    if (!shouldTryThinkingFallback(error, text)) {
-      throw error;
-    }
-
-    const thinkingText = extractThinkingResponse(response);
-    if (!thinkingText) {
-      throw error;
-    }
-
-    try {
-      return parseEnhancedPrompt(thinkingText);
-    } catch {
-      throw error;
-    }
-  }
-}
-
-function shouldTryThinkingFallback(error: unknown, text: string): boolean {
-  return !text && isInvalidModelOutputError(error) && error.reason === "missing-sentinel-block";
-}
-
 function extractTextResponse(response: AssistantMessage): string {
-  return response.content
-    .filter((part): part is { type: "text"; text: string } => part.type === "text")
-    .map((part) => part.text)
-    .join("\n")
-    .trim();
-}
-
-function extractThinkingResponse(response: AssistantMessage): string {
-  return response.content
-    .filter(
-      (part): part is { type: "thinking"; thinking: string; redacted?: boolean } =>
-        part.type === "thinking" && part.redacted !== true
-    )
-    .map((part) => part.thinking)
-    .join("\n")
-    .trim();
+  return contentText(response.content).trim();
 }
 
 function waitForAbort<T>(signal: AbortSignal, value: T): Promise<T> {

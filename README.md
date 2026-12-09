@@ -11,6 +11,8 @@ It supports two output styles:
 
 ## Installation
 
+Requires Pi 1.0 or newer. With older Pi releases, install `npm:pi-promptsmith@0.4.0`.
+
 Run it once in Pi without installing:
 
 ```bash
@@ -29,12 +31,16 @@ Or install directly from git:
 pi install git:github.com/ayagmar/pi-promptsmith
 ```
 
+Update it with `pi update npm:pi-promptsmith` or `pi update --extensions`. Since Pi 1.0, a bare `pi update` only updates Pi itself.
+
 ## Quick start
 
 Write a rough request in the Pi editor, then:
 
 - press `Alt+P` by default (or your custom Promptsmith shortcut), or
 - run `/promptsmith`
+
+On Windows and WSL, Pi 1.0 uses `Alt+P` for "cycle to previous model" and does not let extensions take it over, so Promptsmith leaves it to Pi there. The same happens on any platform where your Pi `keybindings.json` gives `Alt+P` to one of Pi's reserved actions; if you move Pi's action off `Alt+P` there, Promptsmith takes it after `/reload`. Pick another key (for example `Ctrl+Alt+P`) under **Keyboard shortcut** in `/promptsmith settings`, or use `/promptsmith`.
 
 Promptsmith rewrites the current draft directly in the editor.
 
@@ -57,8 +63,6 @@ Supported target families:
 - `claude`
 
 ## Rewrite modes
-
-Promptsmith stores its settings globally in `~/.pi/agent/promptsmith-settings.json`.
 
 ### `auto` (default)
 
@@ -212,9 +216,13 @@ Promptsmith saves global settings in:
 ~/.pi/agent/promptsmith-settings.json
 ```
 
+That is Pi's agent directory, so `PI_CODING_AGENT_DIR` moves it along with the rest of Pi's config.
+
+Promptsmith 0.4.0 and earlier always used `~/.pi/agent`, even with `PI_CODING_AGENT_DIR` set. If you set that variable, move `promptsmith-settings.json` into your agent directory. Until you do, Promptsmith reads the old file, warns at startup, and writes to the new location the next time you change a setting.
+
 Important defaults:
 
-- keyboard shortcut = `Alt+P`
+- keyboard shortcut = `Alt+P` (not available on Windows and WSL; see Quick start)
 - rewrite mode = `auto`
 - rewrite strength = `balanced`
 - status bar = `off`
@@ -237,7 +245,7 @@ By default, Promptsmith is fairly lightweight. It always uses:
 
 Optional context:
 
-- **Recent conversation** — recent chat history from the current session branch
+- **Recent conversation** — recent user and assistant messages from the current session branch, as the model sees them: compacted turns and content removed or replaced by context edits are left out
 - **Project metadata** — current working directory and git branch, if available
 
 It does **not** automatically read your repository files, `AGENTS.md`, or README by default.
@@ -257,7 +265,7 @@ There are two ways to see status:
 - timeout
 - current draft intent and effective rewrite mode, when the editor is readable
 - the last enhancement outcome, enhancer model, and whether a format-retry was needed
-- the last enhancement failure detail for sentinel-contract or provider/API stop errors
+- the last enhancement failure detail when a model breaks the sentinel contract
 
 Outside interactive editor mode, draft-aware status degrades gracefully.
 
@@ -273,8 +281,8 @@ Target-family routing order:
 
 Built-in defaults include:
 
-- OpenAI GPT / o-series → `gpt`
-- Anthropic Claude → `claude`
+- OpenAI GPT / o-series → `gpt`, also through gateways and Bedrock (`openai/gpt-5` on OpenRouter)
+- Anthropic Claude → `claude`, also through gateways and Bedrock (`anthropic/claude-*` on OpenRouter, `us.anthropic.claude-*` on Bedrock)
 - Moonshot / Kimi-style identifiers → `claude`
 
 Enhancer model execution is configured separately:
@@ -294,18 +302,18 @@ Promptsmith keeps a few important guarantees:
 - only one enhancement runs at a time
 - output must contain exactly one sentinel block
 - invalid model-output failures say whether the model missed the sentinel, emitted multiple blocks, added extra text, or returned an empty block
-- provider/API stop errors are reported directly instead of being masked as empty sentinel failures
-- GPT enhancer calls request concise text output where the Pi/OpenAI provider supports verbosity controls
+- enhancer calls go through Pi's model registry, so API keys, OAuth logins, `models.json` headers, custom providers and virtual models work as they do in the main session
+- provider errors (missing credentials, rate limits, outages) are reported directly instead of as output-format failures, and are not retried
 - a bad first model response is retried once with a stricter format reminder before Promptsmith fails closed
-- single collapsed Pi paste markers can be recovered from the clipboard; multi-marker drafts fail closed
+- pasted blocks are enhanced in full (Pi expands its paste markers), and a cancelled or failed run puts the draft back with its pasted content
 - oversized drafts fail clearly instead of being truncated silently
 - intent detection is local and deterministic; it does not use a second model call
 
 ## Runtime support
 
-- **Interactive TUI:** full support
-- **RPC:** status and non-editor settings commands work, but in-place enhancement is blocked because Pi RPC cannot read the current editor buffer
-- **print/json:** editor-dependent actions are unsupported
+- **Interactive TUI** (`ctx.mode === "tui"`, regular and fullscreen): full support
+- **RPC:** `/promptsmith status` and the quick config commands work. Enhancement, undo and the settings UI report that they need interactive mode, because Pi RPC cannot read the editor buffer or show custom dialogs
+- **print/json:** editor-dependent actions are unsupported. Command messages go to stdout in print mode and to stderr in json mode, so the JSON event stream stays valid
 
 ## Development
 
@@ -322,4 +330,15 @@ Load the local extension in Pi:
 pi -e ./src/index.ts
 ```
 
-Maintainer release notes live in [`docs/releasing.md`](./docs/releasing.md).
+## Releasing
+
+Releases are cut from GitHub Actions — never from a laptop.
+
+1. Merge Conventional Commits (`feat:`, `fix:`, `feat!:` …) into `master`.
+2. Run **Actions → Release → Run workflow** (or `gh workflow run release.yml -f increment=auto`).
+   `auto` derives the bump from the commits; pick `patch`/`minor`/`major` to override. Tick `dry_run` to preview.
+3. The workflow runs `pnpm run check`, then release-it bumps `package.json`, updates `CHANGELOG.md`,
+   tags `vX.Y.Z`, pushes and creates the GitHub release, and finally `npm publish` publishes with
+   provenance through npm trusted publishing (OIDC — no npm token stored in the repo).
+
+Preview locally with `pnpm release:dry`.

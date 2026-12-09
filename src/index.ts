@@ -1,12 +1,14 @@
-import { complete } from "@earendil-works/pi-ai";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { CompleteFn } from "./enhance.js";
-import { DEFAULT_SHORTCUT_KEY, EXTENSION_COMMAND } from "./constants.js";
+import { type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getPromptsmithArgumentCompletions, handlePromptsmithCommand } from "./commands.js";
-import { runEnhancementWithLoader } from "./enhance.js";
+import { DEFAULT_SHORTCUT_KEY, EXTENSION_COMMAND } from "./constants.js";
+import {
+  type CompleteFn,
+  createModelRegistryCompleteFn,
+  runEnhancementWithLoader,
+} from "./enhance.js";
+import { handlePromptsmithShortcut } from "./shortcut.js";
 import { formatShortcutKey, getCustomShortcutKey } from "./shortcut-key.js";
 import { PromptsmithRuntimeState } from "./state.js";
-import { handlePromptsmithShortcut } from "./shortcut.js";
 import { attachPromptsmithShortcut, createBasePromptsmithEditor } from "./ui/promptsmith-editor.js";
 import { openSettingsUi } from "./ui/settings.js";
 import { refreshStatusLine } from "./ui/status.js";
@@ -24,11 +26,15 @@ export function createPromptsmithExtension(
   let previousEditorFactory: ReturnType<ExtensionContext["ui"]["getEditorComponent"]>;
   let installedCustomShortcutKey: string | undefined;
   let activeCustomShortcutKey: string | undefined;
+  let lastSettingsWarning: string | undefined;
+
+  const resolveCompleteFn = (ctx: ExtensionContext): CompleteFn =>
+    options?.completeFn ?? createModelRegistryCompleteFn(ctx.modelRegistry);
 
   const clearEditorComponent = (ctx: ExtensionContext): void => {
     installedCustomShortcutKey = undefined;
     activeCustomShortcutKey = undefined;
-    if (!ctx.hasUI || !ownsEditorComponent) {
+    if (!ownsEditorComponent) {
       return;
     }
 
@@ -38,7 +44,7 @@ export function createPromptsmithExtension(
   };
 
   const applyEditorComponent = (ctx: ExtensionContext): void => {
-    if (!ctx.hasUI) {
+    if (ctx.mode !== "tui") {
       return;
     }
 
@@ -76,7 +82,7 @@ export function createPromptsmithExtension(
         () => runtime.getSettings(),
         () => {
           void handlePromptsmithShortcut(ctx, runtime, {
-            completeFn: options?.completeFn ?? complete,
+            completeFn: resolveCompleteFn(ctx),
             exec: pi.exec.bind(pi),
             sendUserMessage: pi.sendUserMessage.bind(pi),
             refreshStatus,
@@ -100,7 +106,7 @@ export function createPromptsmithExtension(
   const triggerDefaultShortcut = async (ctx: ExtensionContext): Promise<void> => {
     const settings = runtime.getSettings();
     const shortcutServices = {
-      completeFn: options?.completeFn ?? complete,
+      completeFn: resolveCompleteFn(ctx),
       exec: pi.exec.bind(pi),
       sendUserMessage: pi.sendUserMessage.bind(pi),
       refreshStatus,
@@ -130,7 +136,12 @@ export function createPromptsmithExtension(
   };
 
   const restorePersistedSettings = (ctx: ExtensionContext): void => {
-    runtime.restoreSettings();
+    // session_tree reloads the settings too; only warn when the problem is new.
+    const warning = runtime.restoreSettings();
+    if (warning && warning !== lastSettingsWarning && ctx.hasUI) {
+      ctx.ui.notify(warning, "warning");
+    }
+    lastSettingsWarning = warning;
     refreshStatus(ctx);
   };
 
@@ -152,7 +163,7 @@ export function createPromptsmithExtension(
     getArgumentCompletions: getPromptsmithArgumentCompletions,
     handler: async (args, ctx) => {
       await handlePromptsmithCommand(args, ctx, runtime, {
-        completeFn: options?.completeFn ?? complete,
+        completeFn: resolveCompleteFn(ctx),
         exec: pi.exec.bind(pi),
         sendUserMessage: pi.sendUserMessage.bind(pi),
         refreshStatus,
@@ -161,10 +172,15 @@ export function createPromptsmithExtension(
     },
   });
 
-  pi.registerShortcut(DEFAULT_SHORTCUT_KEY, {
-    description: "Enhance the current editor prompt",
-    handler: async (ctx) => {
-      await triggerDefaultShortcut(ctx);
-    },
-  });
+  // Where pi's keybindings give Alt+P to a reserved action (by default model
+  // cycling on Windows and WSL), pi would skip this registration with a startup
+  // warning; a custom shortcut still works there.
+  if (!runtime.getDefaultShortcutReservedAction()) {
+    pi.registerShortcut(DEFAULT_SHORTCUT_KEY, {
+      description: "Enhance the current editor prompt",
+      handler: async (ctx) => {
+        await triggerDefaultShortcut(ctx);
+      },
+    });
+  }
 }

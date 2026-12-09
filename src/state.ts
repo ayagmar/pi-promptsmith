@@ -1,22 +1,24 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import {
   DEFAULT_ENHANCEMENT_TIMEOUT_MS,
   DEFAULT_SETTINGS,
   MAX_ENHANCEMENT_TIMEOUT_MS,
   MIN_ENHANCEMENT_TIMEOUT_MS,
 } from "./constants.js";
-import { validateShortcutKey } from "./shortcut-key.js";
 import { normalize } from "./model-routing.js";
-import type {
-  ExactModelOverride,
-  FamilyEnhancerModels,
-  FamilyOverride,
-  ModelRef,
-  PromptsmithDraftResolution,
-  PromptsmithEnhancementAttempt,
-  PromptsmithSettings,
+import { findDefaultShortcutReservedAction } from "./pi-keybindings.js";
+import { validateShortcutKey } from "./shortcut-key.js";
+import {
+  type ExactModelOverride,
+  type FamilyEnhancerModels,
+  type FamilyOverride,
+  type ModelRef,
+  type PromptsmithDraftResolution,
+  type PromptsmithEnhancementAttempt,
+  type PromptsmithSettings,
 } from "./types.js";
 import { UndoManager } from "./undo.js";
 
@@ -25,9 +27,29 @@ export class PromptsmithRuntimeState {
   private busy = false;
   private lastDraftResolution: PromptsmithDraftResolution | undefined;
   private lastEnhancementAttempt: PromptsmithEnhancementAttempt | undefined;
+  private defaultShortcutReservedAction: { action: string | undefined } | undefined;
   readonly undo = new UndoManager();
 
-  constructor(private readonly settingsPath = getGlobalSettingsPath()) {}
+  private readonly settingsPath: string;
+  private readonly legacySettingsPath: string | undefined;
+
+  constructor(
+    settingsPath?: string,
+    private readonly resolveDefaultShortcutReservedAction: () => string | undefined = () =>
+      findDefaultShortcutReservedAction()
+  ) {
+    this.settingsPath = settingsPath ?? getGlobalSettingsPath();
+    this.legacySettingsPath = settingsPath === undefined ? getLegacySettingsPath() : undefined;
+  }
+
+  /**
+   * The reserved pi action bound to Alt+P, if any; pi then skips Promptsmith's Alt+P.
+   * Resolved once from pi's keybindings so registration, status and settings agree.
+   */
+  getDefaultShortcutReservedAction(): string | undefined {
+    this.defaultShortcutReservedAction ??= { action: this.resolveDefaultShortcutReservedAction() };
+    return this.defaultShortcutReservedAction.action;
+  }
 
   getSettings(): PromptsmithSettings {
     return cloneSettings(this.settings);
@@ -44,12 +66,31 @@ export class PromptsmithRuntimeState {
     this.replaceSettings(nextSettings);
   }
 
-  restoreSettings(): void {
-    const restoredSettings = restoreSettingsFromDisk(this.settingsPath);
-    this.replaceSettings(restoredSettings ?? cloneSettings(DEFAULT_SETTINGS));
+  /** Reloads the saved settings. Returns a warning when the file exists but is unusable. */
+  restoreSettings(): string | undefined {
+    const restored = this.readSettings();
+    this.replaceSettings(restored.settings ?? cloneSettings(DEFAULT_SETTINGS));
     this.busy = false;
     this.lastEnhancementAttempt = undefined;
     this.undo.clear();
+    return restored.warning;
+  }
+
+  private readSettings(): ReturnType<typeof readSettingsFromDisk> {
+    const restored = readSettingsFromDisk(this.settingsPath);
+    if (!restored.missing || !this.legacySettingsPath) {
+      return restored;
+    }
+
+    // Read-only fallback: the next save writes to the new location.
+    const legacy = readSettingsFromDisk(this.legacySettingsPath);
+    if (legacy.missing || !legacy.settings) {
+      return legacy.missing ? restored : legacy;
+    }
+    return {
+      settings: legacy.settings,
+      warning: `Promptsmith loaded its settings from the old location ${this.legacySettingsPath}. Change any setting once (or move the file) to store them in ${this.settingsPath}.`,
+    };
   }
 
   getLastDraftResolution(): PromptsmithDraftResolution | undefined {
@@ -93,17 +134,46 @@ export class PromptsmithRuntimeState {
   }
 }
 
-function getGlobalSettingsPath(): string {
-  return join(homedir(), ".pi", "agent", "promptsmith-settings.json");
+// getAgentDir() honors PI_CODING_AGENT_DIR; it is ~/.pi/agent by default.
+export function getGlobalSettingsPath(): string {
+  return join(getAgentDir(), "promptsmith-settings.json");
 }
 
-function restoreSettingsFromDisk(path: string): PromptsmithSettings | undefined {
+// Up to 0.4.0, settings always lived in ~/.pi/agent, even with PI_CODING_AGENT_DIR set.
+function getLegacySettingsPath(): string | undefined {
+  const legacyPath = join(homedir(), ".pi", "agent", "promptsmith-settings.json");
+  return resolve(legacyPath) === resolve(getGlobalSettingsPath()) ? undefined : legacyPath;
+}
+
+function readSettingsFromDisk(path: string): {
+  settings?: PromptsmithSettings;
+  warning?: string;
+  missing?: boolean;
+} {
+  const fallback = "Promptsmith is using its default settings until you save one.";
+  let raw: string;
   try {
-    const raw = readFileSync(path, "utf8");
-    return sanitizeSettings(JSON.parse(raw));
-  } catch {
-    return undefined;
+    raw = readFileSync(path, "utf8");
+  } catch (error) {
+    if (isRecord(error) && error.code === "ENOENT") {
+      return { missing: true };
+    }
+    return { warning: `Promptsmith could not read ${path}: ${describeError(error)}. ${fallback}` };
   }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    return { warning: `Promptsmith could not parse ${path}: ${describeError(error)}. ${fallback}` };
+  }
+
+  const settings = sanitizeSettings(parsed);
+  return settings
+    ? { settings }
+    : {
+        warning: `Promptsmith does not recognize the settings in ${path} (expected version ${DEFAULT_SETTINGS.version}). ${fallback}`,
+      };
 }
 
 export function sanitizeSettings(value: unknown): PromptsmithSettings | undefined {
@@ -173,9 +243,31 @@ export function cloneSettings(settings: PromptsmithSettings): PromptsmithSetting
   };
 }
 
+// Write a sibling temp file and rename it over the settings file, so a crash or a
+// full disk mid-write cannot leave a truncated file behind. A symlinked settings
+// file (e.g. from a dotfiles repo) is written through, so the link stays.
 function writeSettingsToDisk(path: string, settings: PromptsmithSettings): void {
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
+  const target = resolveSymlinkTarget(path);
+  mkdirSync(dirname(target), { recursive: true });
+  const tempPath = `${target}.${process.pid}.tmp`;
+  try {
+    writeFileSync(tempPath, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
+    renameSync(tempPath, target);
+  } catch (error) {
+    rmSync(tempPath, { force: true });
+    throw error;
+  }
+}
+
+function resolveSymlinkTarget(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch (error) {
+    if (isRecord(error) && error.code === "ENOENT") {
+      return path;
+    }
+    throw error;
+  }
 }
 
 function sanitizeExactOverrides(value: unknown): ExactModelOverride[] {
@@ -212,8 +304,7 @@ function dedupeExactOverrides(overrides: ExactModelOverride[]): ExactModelOverri
   const seen = new Set<string>();
   const deduped: ExactModelOverride[] = [];
 
-  for (let index = overrides.length - 1; index >= 0; index -= 1) {
-    const entry = overrides[index]!;
+  for (const entry of [...overrides].reverse()) {
     const key = `${normalize(entry.provider)}/${normalize(entry.id)}`;
     if (seen.has(key)) {
       continue;
@@ -229,8 +320,7 @@ function dedupeFamilyOverrides(overrides: FamilyOverride[]): FamilyOverride[] {
   const seen = new Set<string>();
   const deduped: FamilyOverride[] = [];
 
-  for (let index = overrides.length - 1; index >= 0; index -= 1) {
-    const entry = overrides[index]!;
+  for (const entry of [...overrides].reverse()) {
     const key = normalize(entry.pattern);
     if (seen.has(key)) {
       continue;
@@ -311,6 +401,10 @@ function readEnhancementTimeoutMs(value: unknown): number {
   }
 
   return timeoutMs;
+}
+
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

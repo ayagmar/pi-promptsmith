@@ -1,17 +1,18 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
-import type {
-  ExtensionAPI,
-  ExtensionCommandContext,
-  ExtensionContext,
-  SessionEntry,
+import { type Api, type AssistantMessage, type Model } from "@earendil-works/pi-ai";
+import {
+  buildSessionProjection,
+  type ExtensionAPI,
+  type ExtensionCommandContext,
+  type ExtensionContext,
+  type SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 import { matchesKey } from "@earendil-works/pi-tui";
 import { DEFAULT_SETTINGS, SENTINEL_CLOSE, SENTINEL_OPEN } from "../src/constants.js";
 import { PromptsmithRuntimeState } from "../src/state.js";
-import type { PromptsmithSettings } from "../src/types.js";
+import { type PromptsmithSettings } from "../src/types.js";
 
 export interface MockPiHarness {
   pi: ExtensionAPI;
@@ -181,16 +182,21 @@ export function createMockPi(): MockPiHarness {
   return { pi, commands, shortcuts, events, userMessages };
 }
 
-export function createRuntimeState(): PromptsmithRuntimeState {
+// Tests do not read the machine's pi keybindings; by default nothing in pi holds Alt+P.
+export function createRuntimeState(options?: {
+  defaultShortcutReservedAction?: string;
+}): PromptsmithRuntimeState {
   return new PromptsmithRuntimeState(
-    join(mkdtempSync(join(tmpdir(), "promptsmith-test-state-")), "promptsmith-settings.json")
+    join(mkdtempSync(join(tmpdir(), "promptsmith-test-state-")), "promptsmith-settings.json"),
+    () => options?.defaultShortcutReservedAction
   );
 }
 
 export function createPersistedRuntimeState(
-  overrides: Partial<PromptsmithSettings>
+  overrides: Partial<PromptsmithSettings>,
+  options?: { defaultShortcutReservedAction?: string }
 ): PromptsmithRuntimeState {
-  const runtime = createRuntimeState();
+  const runtime = createRuntimeState(options);
   runtime.persistSettings({ ...DEFAULT_SETTINGS, ...overrides });
   return runtime;
 }
@@ -213,6 +219,7 @@ export function createModel(overrides?: Partial<Model<Api>>): Model<Api> {
 
 export function createCommandContext(options?: {
   hasUI?: boolean;
+  mode?: ExtensionContext["mode"];
   editorText?: string;
   editorResponse?: string;
   nextSelectValue?: string;
@@ -223,8 +230,6 @@ export function createCommandContext(options?: {
   model?: Model<Api>;
   entries?: SessionEntry[];
   allModels?: Model<Api>[];
-  apiKeys?: Map<string, string | undefined>;
-  requestHeaders?: Map<string, Record<string, string> | undefined>;
   cwd?: string;
   editorComponentFactory?: EditorComponentFactory;
 }): ExtensionCommandContext & { uiState: MockUiState } {
@@ -247,31 +252,25 @@ export function createCommandContext(options?: {
 
   const allModels = options?.allModels ?? [options?.model ?? createModel()];
   let editorComponentFactory = options?.editorComponentFactory;
-  const apiKeys =
-    options?.apiKeys ?? new Map(allModels.map((model) => [modelKey(model), "test-key"]));
-  const requestHeaders = options?.requestHeaders ?? new Map<string, Record<string, string>>();
 
+  const hasUI = options?.hasUI ?? true;
   const ctx = {
-    hasUI: options?.hasUI ?? true,
+    hasUI,
+    mode: options?.mode ?? (hasUI ? "tui" : "print"),
+    isProjectTrusted: () => true,
     cwd: options?.cwd ?? `/tmp/project-${Math.random().toString(36).slice(2)}`,
     model: options?.model,
     sessionManager: {
       getBranch: () => options?.entries ?? [],
+      buildSessionProjection: () => buildSessionProjection(linkEntries(options?.entries ?? [])),
       getSessionFile: () => "/tmp/session.jsonl",
     },
     modelRegistry: {
       find: (provider: string, id: string) =>
         allModels.find((model) => model.provider === provider && model.id === id),
-      getApiKeyAndHeaders: (model: Model<Api>) => {
-        const apiKey = apiKeys.get(modelKey(model));
-        const headers = requestHeaders.get(modelKey(model));
-        if (typeof apiKey === "undefined" && typeof headers === "undefined") {
-          return Promise.resolve({ ok: false as const, error: "Missing API credentials" });
-        }
-
-        return Promise.resolve({ ok: true as const, apiKey, headers });
-      },
       getAll: () => allModels,
+      hasConfiguredAuth: () => true,
+      getApiKeyAndHeaders: () => Promise.resolve({ ok: true, headers: {} }),
     },
     ui: {
       notify: (message: string, type?: "info" | "warning" | "error") => {
@@ -493,8 +492,13 @@ export function createRunTaskStub(result: string | null) {
   };
 }
 
-export function modelKey(model: Pick<Model<Api>, "provider" | "id">): string {
-  return `${model.provider}/${model.id}`;
+// Test entries are created without parents; chain them into one branch.
+function linkEntries(entries: SessionEntry[]): SessionEntry[] {
+  return entries.map((entry, index) =>
+    index > 0 && entry.parentId === null
+      ? { ...entry, parentId: entries[index - 1]?.id ?? null }
+      : entry
+  );
 }
 
 export function createUserEntry(text: string): SessionEntry {

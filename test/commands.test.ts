@@ -1,10 +1,12 @@
-import test from "node:test";
 import assert from "node:assert/strict";
+import test from "node:test";
+import { type ModelRegistry } from "@earendil-works/pi-coding-agent";
 import {
   getPromptsmithArgumentCompletions,
   handlePromptsmithCommand,
   parsePromptsmithCommand,
 } from "../src/commands.js";
+import { createModelRegistryCompleteFn } from "../src/enhance.js";
 import { handlePromptsmithShortcut } from "../src/shortcut.js";
 import { openSettingsUi } from "../src/ui/settings.js";
 import {
@@ -49,147 +51,218 @@ void test("promptsmith command enhances the current editor draft", async () => {
   assert.match(ctx.uiState.notifications.map((entry) => entry.message).join("\n"), /enhanced/i);
 });
 
-void test("promptsmith command forwards model request headers to the enhancer", async () => {
+void test("promptsmith command leaves request auth to the model registry", async () => {
   const runtime = createRuntimeState();
   const harness = createMockPi();
   const model = createModel();
-  const ctx = createCommandContext({
-    model,
-    allModels: [model],
-    editorText: "fix this prompt",
-    requestHeaders: new Map([[`${model.provider}/${model.id}`, { "x-promptsmith-test": "1" }]]),
+  const ctx = createCommandContext({ model, allModels: [model], editorText: "fix this prompt" });
+  let requestModel: unknown;
+  let requestOptions: Record<string, unknown> | undefined;
+
+  await handlePromptsmithCommand(
+    "",
+    ctx,
+    runtime,
+    createServices(harness, (completionModel, _context, options) => {
+      requestModel = completionModel;
+      requestOptions = options ? { ...options } : undefined;
+      return Promise.resolve(createCompleteResponse("Enhanced prompt"));
+    })
+  );
+
+  assert.equal(requestModel, model);
+  assert.ok(requestOptions?.signal instanceof AbortSignal);
+  assert.equal(requestOptions?.maxTokens, 1_200);
+  assert.equal(requestOptions?.reasoning, undefined);
+  assert.equal(requestOptions?.apiKey, undefined);
+  assert.equal(requestOptions?.headers, undefined);
+});
+
+void test("virtual enhancer models without declared limits can enhance drafts", async () => {
+  const runtime = createRuntimeState();
+  const harness = createMockPi();
+  const model = createModel({
+    provider: "router",
+    id: "auto",
+    api: "pi-virtual",
+    baseUrl: "",
+    contextWindow: 0,
+    maxTokens: 0,
   });
-  let requestOptions: { apiKey?: string; headers?: Record<string, string> } | undefined;
+  const ctx = createCommandContext({ model, allModels: [model], editorText: "fix this prompt" });
+  let requestOptions: Record<string, unknown> | undefined;
 
   await handlePromptsmithCommand(
     "",
     ctx,
     runtime,
     createServices(harness, (_model, _context, options) => {
-      requestOptions = options;
+      requestOptions = options ? { ...options } : undefined;
       return Promise.resolve(createCompleteResponse("Enhanced prompt"));
     })
   );
 
-  assert.equal(requestOptions?.apiKey, "test-key");
-  assert.deepEqual(requestOptions?.headers, { "x-promptsmith-test": "1" });
+  assert.equal(ctx.uiState.editorText, "Enhanced prompt");
+  assert.equal(requestOptions?.maxTokens, 1_200);
 });
 
-void test("promptsmith command asks Codex Responses enhancer models for concise text", async () => {
+void test("models that cannot turn thinking off get their lowest level and room to reason", async () => {
   const runtime = createRuntimeState();
   const harness = createMockPi();
   const model = createModel({
-    provider: "openai-codex",
+    provider: "github-copilot",
     id: "gpt-5.5",
-    api: "openai-codex-responses",
+    thinkingLevelMap: { off: null, minimal: null },
   });
   const ctx = createCommandContext({ model, allModels: [model], editorText: "fix this prompt" });
-  let requestOptions: Record<string, unknown> | undefined;
+  const requests: Record<string, unknown>[] = [];
 
   await handlePromptsmithCommand(
     "",
     ctx,
     runtime,
     createServices(harness, (_model, _context, options) => {
-      requestOptions = options;
-      return Promise.resolve(createCompleteResponse("Enhanced prompt"));
+      requests.push({ ...options });
+      return Promise.resolve({
+        ...createAssistantResponse(""),
+        stopReason: "length" as const,
+      });
     })
   );
 
-  assert.equal(requestOptions?.textVerbosity, "low");
+  assert.equal(requests[0]?.reasoning, "low");
+  assert.equal(requests[0]?.maxTokens, 1_200 + 4_096);
+  assert.match(
+    ctx.uiState.notifications.at(-1)?.message ?? "",
+    /stopped at the 5296-token output limit/
+  );
 });
 
-void test("promptsmith command does not add Codex-only options to OpenAI Responses enhancers", async () => {
+void test("provider errors are reported without a format retry", async () => {
   const runtime = createRuntimeState();
   const harness = createMockPi();
-  const model = createModel({ provider: "openai", id: "gpt-5.5", api: "openai-responses" });
-  const ctx = createCommandContext({ model, allModels: [model], editorText: "fix this prompt" });
-  let requestOptions: Record<string, unknown> | undefined;
+  const ctx = createCommandContext({ model: createModel(), editorText: "original draft" });
+  let callCount = 0;
 
   await handlePromptsmithCommand(
     "",
     ctx,
     runtime,
-    createServices(harness, (_model, _context, options) => {
-      requestOptions = options;
-      return Promise.resolve(createCompleteResponse("Enhanced prompt"));
+    createServices(harness, () => {
+      callCount += 1;
+      return Promise.resolve({
+        ...createAssistantResponse(""),
+        content: [],
+        stopReason: "error" as const,
+        errorMessage: "Provider is not configured: openai",
+      });
     })
   );
 
-  assert.equal(requestOptions?.textVerbosity, undefined);
+  const message = ctx.uiState.notifications.at(-1)?.message ?? "";
+  assert.equal(callCount, 1);
+  assert.equal(ctx.uiState.editorText, "original draft");
+  assert.match(message, /request failed before returning an enhanced prompt/i);
+  assert.match(message, /provider error: provider is not configured: openai/i);
+  assert.doesNotMatch(message, /missing sentinel block/i);
+  assert.equal(runtime.getLastEnhancementAttempt()?.outcome, "failed");
 });
 
-void test("promptsmith command does not add GPT-only request options to Claude enhancers", async () => {
+void test("invalid output that hits the output limit says so", async () => {
   const runtime = createRuntimeState();
   const harness = createMockPi();
-  const model = createModel({
-    provider: "anthropic",
-    id: "claude-sonnet-4-5",
-    api: "anthropic-messages",
-  });
-  const ctx = createCommandContext({ model, allModels: [model], editorText: "fix this prompt" });
-  let requestOptions: Record<string, unknown> | undefined;
+  const ctx = createCommandContext({ model: createModel(), editorText: "original draft" });
 
   await handlePromptsmithCommand(
     "",
     ctx,
     runtime,
-    createServices(harness, (_model, _context, options) => {
-      requestOptions = options;
-      return Promise.resolve(createCompleteResponse("Enhanced prompt"));
-    })
+    createServices(harness, () =>
+      Promise.resolve({
+        ...createAssistantResponse("<promptsmith-enhanced-prompt>cut off mid"),
+        stopReason: "length" as const,
+      })
+    )
   );
 
-  assert.equal(requestOptions?.textVerbosity, undefined);
+  const message = ctx.uiState.notifications.at(-1)?.message ?? "";
+  assert.equal(ctx.uiState.editorText, "original draft");
+  assert.match(message, /returned invalid output twice/i);
+  assert.match(message, /1200-token output limit \(stop reason: length\)/i);
 });
 
-void test("promptsmith command normalizes OpenRouter MiniMax enhancer payloads", async () => {
+void test("the default enhancer transport calls modelRegistry.streamSimple", async () => {
+  const model = createModel();
+  const response = createCompleteResponse("Enhanced prompt");
+  const signal = new AbortController().signal;
+  const calls: unknown[][] = [];
+  const completeFn = createModelRegistryCompleteFn({
+    streamSimple: ((...args: unknown[]) => {
+      calls.push(args);
+      return { result: () => Promise.resolve(response) };
+    }) as unknown as ModelRegistry["streamSimple"],
+  });
+
+  const context = { systemPrompt: "system", messages: [] };
+  const result = await completeFn(model, context, { signal, maxTokens: 10 });
+
+  assert.equal(result, response);
+  assert.deepEqual(calls, [[model, context, { signal, maxTokens: 10 }]]);
+});
+
+void test("rpc mode reports that editor actions need the TUI instead of opening settings", async () => {
   const runtime = createRuntimeState();
   const harness = createMockPi();
-  const model = createModel({
-    provider: "openrouter",
-    id: "minimax/minimax-m2.5",
-    api: "openai-completions",
-    baseUrl: "https://openrouter.ai/api/v1",
-  });
-  const ctx = createCommandContext({ model, allModels: [model], editorText: "fix this prompt" });
-  let requestOptions: Record<string, unknown> | undefined;
-
-  await handlePromptsmithCommand(
-    "",
-    ctx,
-    runtime,
-    createServices(harness, (_model, _context, options) => {
-      requestOptions = options;
-      return Promise.resolve(createCompleteResponse("Enhanced prompt"));
-    })
-  );
-
-  const onPayload = requestOptions?.onPayload;
-  assert.equal(typeof onPayload, "function");
-
-  const normalized = await (onPayload as (payload: unknown) => unknown)({
-    model: "minimax/minimax-m2.5",
-    messages: [
-      { role: "developer", content: "system instructions" },
-      { role: "user", content: "draft" },
-    ],
-    stream: true,
-    store: false,
-    max_completion_tokens: 1200,
-    reasoning: { effort: "none" },
+  const ctx = createCommandContext({ mode: "rpc", model: createModel(), editorText: "" });
+  let completions = 0;
+  const services = createServices(harness, () => {
+    completions += 1;
+    return Promise.resolve(createCompleteResponse("unused"));
   });
 
-  assert.deepEqual(normalized, {
-    model: "minimax/minimax-m2.5",
-    messages: [
-      { role: "system", content: "system instructions" },
-      { role: "user", content: "draft" },
-    ],
-    stream: true,
-    max_tokens: 1200,
-    reasoning: { effort: "none" },
-  });
+  await handlePromptsmithCommand("", ctx, runtime, services);
+  await handlePromptsmithCommand("settings", ctx, runtime, services);
+
+  const notifications = ctx.uiState.notifications;
+  assert.equal(completions, 0);
+  assert.equal(ctx.uiState.customTitles.length, 0);
+  assert.equal(notifications.length, 2);
+  for (const notification of notifications) {
+    assert.equal(notification.type, "error");
+    assert.match(notification.message, /require pi interactive mode/i);
+  }
+});
+
+void test("json mode keeps command output off stdout", async () => {
+  const runtime = createRuntimeState();
+  const harness = createMockPi();
+  const ctx = createCommandContext({ hasUI: false, mode: "json", model: createModel() });
+  const stdout: unknown[] = [];
+  const stderr: unknown[] = [];
+  const originalLog = console.log;
+  const originalError = console.error;
+  console.log = (...args: unknown[]) => {
+    stdout.push(args);
+  };
+  console.error = (...args: unknown[]) => {
+    stderr.push(args);
+  };
+
+  try {
+    await handlePromptsmithCommand(
+      "status",
+      ctx,
+      runtime,
+      createServices(harness, () => Promise.resolve(createCompleteResponse("unused")))
+    );
+  } finally {
+    console.log = originalLog;
+    console.error = originalError;
+  }
+
+  assert.equal(stdout.length, 0);
+  assert.equal(stderr.length, 1);
+  assert.match(String((stderr[0] as unknown[])[0]), /active model: openai\/gpt-5/);
 });
 
 void test("empty editor opens settings instead of failing", async () => {
@@ -254,15 +327,13 @@ void test("configured shortcut still enhances when invoked through the custom ed
   assert.equal(ctx.uiState.editorText, "Sharper prompt");
 });
 
-void test("shortcut expands Pi paste markers from the clipboard before enhancement", async () => {
+void test("literal paste-marker text is enhanced as written, without reading the clipboard", async () => {
   const runtime = createRuntimeState();
-  const ctx = createCommandContext({
-    model: createModel(),
-    editorText: "[paste #1 +12 lines]",
-  });
-  const clipboardText = Array.from({ length: 12 }, (_, index) => `line ${index + 1}`).join("\n");
+  const draft = "Explain why Pi shows [paste #1 +12 lines] in the editor";
+  const ctx = createCommandContext({ model: createModel(), editorText: draft });
 
   let requestText = "";
+  const execCalls: string[] = [];
   await handlePromptsmithShortcut(ctx, runtime, {
     completeFn: (_model, context) => {
       const userMessage = context.messages[0];
@@ -274,15 +345,19 @@ void test("shortcut expands Pi paste markers from the clipboard before enhanceme
       }
       return Promise.resolve(createCompleteResponse("Enhanced prompt"));
     },
-    exec: () => Promise.resolve({ stdout: clipboardText, stderr: "", code: 0, killed: false }),
+    exec: (command) => {
+      execCalls.push(command);
+      return Promise.resolve({ stdout: "unrelated clipboard", stderr: "", code: 0, killed: false });
+    },
     sendUserMessage: () => undefined,
     refreshStatus: () => undefined,
     runCancellableTask: (_ctx, _message, task) => task(new AbortController().signal),
     openSettings: () => Promise.resolve(),
   });
 
-  assert.match(requestText, /line 12/);
-  assert.doesNotMatch(requestText, /\[paste #1 \+12 lines\]/);
+  assert.match(requestText, /\[paste #1 \+12 lines\]/);
+  assert.doesNotMatch(requestText, /unrelated clipboard/);
+  assert.deepEqual(execCalls, []);
   assert.equal(ctx.uiState.editorText, "Enhanced prompt");
 });
 
@@ -407,7 +482,7 @@ void test("auto-send submits the enhanced prompt and clears the editor", async (
 
   assert.equal(ctx.uiState.editorText, "");
   assert.deepEqual(harness.userMessages, [{ content: "Enhanced prompt", options: undefined }]);
-  assert.match(ctx.uiState.notifications.at(-1)?.message ?? "", /enhanced and sent/i);
+  assert.match(ctx.uiState.notifications.at(-1)?.message ?? "", /enhanced and submitted/i);
 });
 
 void test("auto-send uses the reviewed prompt when preview mode is on", async () => {
@@ -494,6 +569,82 @@ void test("auto-send leaves an empty reviewed prompt in the editor", async () =>
   );
 });
 
+void test("auto-send keeps the refined prompt when no Pi model is selected", async () => {
+  const runtime = createRuntimeState();
+  const harness = createMockPi();
+  const enhancer = createModel({ provider: "anthropic", id: "claude-haiku" });
+  const ctx = createCommandContext({ editorText: "draft", allModels: [enhancer] });
+
+  runtime.replaceSettings({
+    ...runtime.getSettings(),
+    autoSendEnhancedPrompt: true,
+    enhancerModelMode: "fixed",
+    fixedEnhancerModel: { provider: "anthropic", id: "claude-haiku" },
+  });
+
+  await handlePromptsmithCommand(
+    "",
+    ctx,
+    runtime,
+    createServices(harness, () => Promise.resolve(createCompleteResponse("Enhanced prompt")))
+  );
+
+  assert.equal(ctx.uiState.editorText, "Enhanced prompt");
+  assert.deepEqual(harness.userMessages, []);
+  assert.match(ctx.uiState.notifications.at(-2)?.message ?? "", /enhanced the current draft/i);
+  assert.deepEqual(ctx.uiState.notifications.at(-1), {
+    message:
+      "Promptsmith left the refined prompt in the editor because no Pi model is selected to send it to.",
+    type: "warning",
+  });
+});
+
+void test("auto-send keeps the refined prompt when the active model has no credentials", async () => {
+  const runtime = createRuntimeState();
+  const harness = createMockPi();
+  const ctx = createCommandContext({ model: createModel(), editorText: "draft" });
+  Object.assign(ctx.modelRegistry, {
+    hasConfiguredAuth: () => false,
+    getApiKeyAndHeaders: () =>
+      Promise.resolve({ ok: false, error: 'No API key found for "openai"' }),
+  });
+
+  runtime.replaceSettings({ ...runtime.getSettings(), autoSendEnhancedPrompt: true });
+
+  await handlePromptsmithCommand(
+    "",
+    ctx,
+    runtime,
+    createServices(harness, () => Promise.resolve(createCompleteResponse("Enhanced prompt")))
+  );
+
+  assert.equal(ctx.uiState.editorText, "Enhanced prompt");
+  assert.deepEqual(harness.userMessages, []);
+  assert.match(
+    ctx.uiState.notifications.at(-1)?.message ?? "",
+    /left the refined prompt in the editor because openai\/gpt-5 has no usable credentials: No API key found/
+  );
+});
+
+void test("auto-send still submits when credentials only resolve at request time", async () => {
+  const runtime = createRuntimeState();
+  const harness = createMockPi();
+  const ctx = createCommandContext({ model: createModel(), editorText: "draft" });
+  Object.assign(ctx.modelRegistry, { hasConfiguredAuth: () => false });
+
+  runtime.replaceSettings({ ...runtime.getSettings(), autoSendEnhancedPrompt: true });
+
+  await handlePromptsmithCommand(
+    "",
+    ctx,
+    runtime,
+    createServices(harness, () => Promise.resolve(createCompleteResponse("Enhanced prompt")))
+  );
+
+  assert.equal(ctx.uiState.editorText, "");
+  assert.deepEqual(harness.userMessages, [{ content: "Enhanced prompt", options: undefined }]);
+});
+
 void test("cancelled enhancement leaves the editor unchanged", async () => {
   const runtime = createRuntimeState();
   const harness = createMockPi();
@@ -520,6 +671,46 @@ void test("failed enhancement leaves the editor unchanged", async () => {
   assert.equal(ctx.uiState.editorText, "original draft");
   assert.match(ctx.uiState.notifications.at(-1)?.message ?? "", /bad output/);
 });
+
+// pi's ctx.ui.custom() closes by restoring the editor's collapsed text, which
+// drops the paste registry and leaves the marker behind as literal text.
+const PASTED_DRAFT = "Summarize this log:\nline 1\nline 2\nline 3";
+const COLLAPSED_DRAFT = "Summarize this log:\n[paste #1 +3 lines]";
+
+for (const scenario of [
+  {
+    name: "cancelled",
+    settings: {},
+    result: (): Promise<string | null> => Promise.resolve(null),
+  },
+  {
+    name: "failed",
+    settings: {},
+    result: (): Promise<string | null> => Promise.reject(new Error("bad output")),
+  },
+  {
+    name: "preview-cancelled",
+    settings: { previewBeforeReplace: true },
+    result: (): Promise<string | null> => Promise.resolve("Enhanced prompt"),
+  },
+]) {
+  void test(`${scenario.name} enhancement puts back pasted text the loader collapsed`, async () => {
+    const runtime = createRuntimeState();
+    const harness = createMockPi();
+    const ctx = createCommandContext({ model: createModel(), editorText: PASTED_DRAFT });
+    runtime.replaceSettings({ ...runtime.getSettings(), ...scenario.settings });
+
+    await handlePromptsmithCommand("", ctx, runtime, {
+      ...createServices(harness, () => Promise.resolve(createCompleteResponse("unused"))),
+      runCancellableTask: () => {
+        ctx.uiState.editorText = COLLAPSED_DRAFT;
+        return scenario.result();
+      },
+    });
+
+    assert.equal(ctx.uiState.editorText, PASTED_DRAFT);
+  });
+}
 
 void test("invalid model output errors include model-specific diagnostics", async () => {
   const runtime = createRuntimeState();

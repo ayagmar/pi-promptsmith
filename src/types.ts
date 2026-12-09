@@ -1,5 +1,5 @@
-import type { Api, Context, Model } from "@earendil-works/pi-ai";
-import type { ExtensionContext, ModelRegistry } from "@earendil-works/pi-coding-agent";
+import { type Api, type Context, type Model } from "@earendil-works/pi-ai";
+import { type ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 export type PromptsmithFamily = "gpt" | "claude";
 export type PromptsmithTargetFamilyMode = "auto" | PromptsmithFamily;
@@ -68,24 +68,16 @@ export interface ResolvedTargetFamily {
   matchedRule?: string;
 }
 
-export type PromptsmithRequestAuth = Pick<
-  Extract<Awaited<ReturnType<ModelRegistry["getApiKeyAndHeaders"]>>, { ok: true }>,
-  "apiKey" | "headers"
->;
-
 export interface ResolvedEnhancerModel {
   mode: PromptsmithEnhancerModelMode;
   family: PromptsmithFamily;
   model: Model<Api>;
-  requestAuth: PromptsmithRequestAuth;
   label: string;
 }
 
 export interface ConversationExcerpt {
   role: "user" | "assistant";
   text: string;
-  tokens: number;
-  timestamp: number;
 }
 
 export interface ProjectMetadata {

@@ -1,29 +1,30 @@
-import type { Api, Model } from "@earendil-works/pi-ai";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { DEFAULT_SETTINGS } from "../constants.js";
+import { type Api, type Model } from "@earendil-works/pi-ai";
+import { type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { DEFAULT_SETTINGS, DEFAULT_SHORTCUT_KEY } from "../constants.js";
 import {
   clearFamilyEnhancerModel,
   clearFixedEnhancerModel,
-  setActiveEnhancerModelMode,
   setFamilyEnhancerModel,
   setFixedEnhancerModel,
+  switchToActiveEnhancerModel,
 } from "../enhancer-settings.js";
-import { parseModelRef } from "../model-selection.js";
 import { normalize } from "../model-routing.js";
+import { parseModelRef } from "../model-selection.js";
 import {
   removeExactModelOverride,
   removeFamilyOverride,
   upsertExactModelOverride,
   upsertFamilyOverride,
 } from "../overrides.js";
-import { cloneSettings } from "../state.js";
-import type { PromptsmithRuntimeState } from "../state.js";
-import { DEFAULT_SHORTCUT_KEY } from "../constants.js";
-import { formatShortcutKey, isDefaultShortcutConfigured } from "../shortcut-key.js";
-import type { ModelRef, PromptsmithFamily, PromptsmithSettings } from "../types.js";
+import {
+  describePiAction,
+  formatShortcutKey,
+  isDefaultShortcutConfigured,
+} from "../shortcut-key.js";
+import { cloneSettings, type PromptsmithRuntimeState } from "../state.js";
+import { type ModelRef, type PromptsmithFamily, type PromptsmithSettings } from "../types.js";
 import { parseEnhancementTimeoutSeconds } from "../validation.js";
 import { openSelectDialog, type SelectDialogItem } from "./select-dialog.js";
-import { captureShortcutKey } from "./shortcut-capture.js";
 import {
   AUTO_SEND_BUSY_BEHAVIOR_OPTIONS,
   describeSelectedAutoSendBusyBehavior,
@@ -41,9 +42,10 @@ import {
   parseLabeledTargetFamilyMode,
   REWRITE_MODE_OPTIONS,
   REWRITE_STRENGTH_OPTIONS,
-  TARGET_FAMILY_OPTIONS,
   type SettingsMenuOptionId,
+  TARGET_FAMILY_OPTIONS,
 } from "./settings-menu.js";
+import { captureShortcutKey } from "./shortcut-capture.js";
 
 export interface SettingsUiServices {
   refreshStatus: (ctx: ExtensionContext) => void;
@@ -105,7 +107,8 @@ export async function runSettingsAction(
             runtime,
             services,
             (latest) => ({ ...latest, shortcutEnabled: true, shortcutKey }),
-            `Keyboard shortcut set to ${formatShortcutKey(shortcutKey)}.`
+            (next) =>
+              describeShortcutChange(`set to ${formatShortcutKey(shortcutKey)}`, next, runtime)
           );
           return;
         }
@@ -125,7 +128,7 @@ export async function runSettingsAction(
             runtime,
             services,
             (latest) => ({ ...latest, shortcutKey: DEFAULT_SHORTCUT_KEY }),
-            "Keyboard shortcut reset to Alt+P."
+            (next) => describeShortcutChange("reset to Alt+P", next, runtime)
           );
           return;
         default:
@@ -182,7 +185,7 @@ export async function runSettingsAction(
           services,
           (latest) =>
             nextMode === "active"
-              ? setActiveEnhancerModelMode(latest)
+              ? switchToActiveEnhancerModel(latest)
               : { ...latest, enhancerModelMode: nextMode },
           `Enhancer model choice set to ${nextMode}.`
         );
@@ -230,7 +233,7 @@ export async function runSettingsAction(
           runtime,
           services,
           (latest) => setFamilyEnhancerModel(latest, "gpt", modelRef),
-          `GPT-style enhancer model set to ${modelRef.provider}/${modelRef.id}.`
+          (next) => describeFamilyModelChange("gpt", modelRef, next)
         );
       }
       return;
@@ -257,7 +260,7 @@ export async function runSettingsAction(
           runtime,
           services,
           (latest) => setFamilyEnhancerModel(latest, "claude", modelRef),
-          `Claude-style enhancer model set to ${modelRef.provider}/${modelRef.id}.`
+          (next) => describeFamilyModelChange("claude", modelRef, next)
         );
       }
       return;
@@ -693,6 +696,44 @@ function buildModelDescription(ctx: ExtensionContext, model: Model<Api>): string
     tags.push(`${Math.floor(model.contextWindow / 1_000)}k ctx`);
   }
   return tags.length > 0 ? tags.join(" · ") : undefined;
+}
+
+const FAMILY_STYLE_LABELS: Record<PromptsmithFamily, string> = {
+  gpt: "GPT-style",
+  claude: "Claude-style",
+};
+
+function describeFamilyModelChange(
+  family: PromptsmithFamily,
+  modelRef: ModelRef,
+  next: PromptsmithSettings
+): string {
+  const otherFamily: PromptsmithFamily = family === "gpt" ? "claude" : "gpt";
+  const message = `${FAMILY_STYLE_LABELS[family]} enhancer model set to ${modelRef.provider}/${modelRef.id}.`;
+  if (next.familyEnhancerModels?.[otherFamily]) {
+    return message;
+  }
+
+  const hint =
+    next.enhancerModelMode === "family-linked"
+      ? "family-linked mode needs both."
+      : "enhancer model choice then switches to family-linked.";
+  return `${message} Choose a ${FAMILY_STYLE_LABELS[otherFamily]} model too; ${hint}`;
+}
+
+// The capture dialog's Backspace and the reset row both pick Alt+P, which pi keeps
+// for itself when a reserved action holds it (by default on Windows and WSL), so
+// say that it will not run Promptsmith there.
+function describeShortcutChange(
+  change: string,
+  next: PromptsmithSettings,
+  runtime: PromptsmithRuntimeState
+): string {
+  const message = `Keyboard shortcut ${change}.`;
+  const reservedAction = runtime.getDefaultShortcutReservedAction();
+  return isDefaultShortcutConfigured(next) && reservedAction
+    ? `${message} Pi uses Alt+P for ${describePiAction(reservedAction)}, so it will not run Promptsmith. Pick another key.`
+    : message;
 }
 
 function formatModel(model: Model<Api>): string {

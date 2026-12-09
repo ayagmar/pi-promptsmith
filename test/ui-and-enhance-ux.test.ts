@@ -1,14 +1,19 @@
-import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { visibleWidth } from "@earendil-works/pi-tui";
+import test from "node:test";
+import {
+  type KeybindingsConfig,
+  KeybindingsManager,
+  setKeybindings,
+  TUI_KEYBINDINGS,
+  visibleWidth,
+} from "@earendil-works/pi-tui";
 import { handlePromptsmithCommand } from "../src/commands.js";
-import { resolveEditorDraft } from "../src/editor-draft.js";
 import { PromptsmithRuntimeState } from "../src/state.js";
-import { runSettingsAction } from "../src/ui/settings-actions.js";
 import { openSelectDialog } from "../src/ui/select-dialog.js";
+import { runSettingsAction } from "../src/ui/settings-actions.js";
 import {
   createAssistantResponse,
   createCommandContext,
@@ -45,34 +50,56 @@ void test("compact model selector paginates and supports / search", async () => 
 });
 
 void test("select dialog help line reflects the active keybindings", async () => {
-  const ctx = createCommandContext({
-    keybindingsConfig: {
-      "tui.select.up": "k",
-      "tui.select.down": "j",
-      "tui.select.pageUp": "u",
-      "tui.select.pageDown": "d",
-      "tui.select.confirm": "space",
-      "tui.select.cancel": ["q", "escape"],
-    },
-  });
+  const keybindingsConfig: KeybindingsConfig = {
+    "tui.select.up": "k",
+    "tui.select.down": "j",
+    "tui.select.pageUp": "u",
+    "tui.select.pageDown": "d",
+    "tui.select.confirm": "space",
+    "tui.select.cancel": ["q", "escape"],
+  };
+  const ctx = createCommandContext({ keybindingsConfig });
+  // Pi registers its keybindings manager globally; key hints read it from there.
+  setKeybindings(new KeybindingsManager(TUI_KEYBINDINGS, keybindingsConfig));
 
-  await openSelectDialog(ctx, {
-    title: "Choose model",
-    items: [
-      { value: "one", label: "one" },
-      { value: "two", label: "two" },
-      { value: "three", label: "three" },
-    ],
-    pageSize: 2,
-    searchable: true,
-  });
+  try {
+    await openSelectDialog(ctx, {
+      title: "Choose model",
+      items: [
+        { value: "one", label: "one" },
+        { value: "two", label: "two" },
+        { value: "three", label: "three" },
+      ],
+      pageSize: 2,
+      searchable: true,
+    });
+  } finally {
+    setKeybindings(new KeybindingsManager(TUI_KEYBINDINGS));
+  }
 
   const helpLine = ctx.uiState.customRenderHistory[0]?.at(-1) ?? "";
-  assert.match(helpLine, /K\/J move/);
-  assert.match(helpLine, /U\/D pages/);
-  assert.match(helpLine, /\/ search/);
-  assert.match(helpLine, /Space select/);
-  assert.match(helpLine, /Q\/Esc cancel/);
+  assert.equal(helpLine, "  k/j move · u/d pages · / search · space select · q/escape cancel");
+});
+
+void test("select dialog help line names keys pi binds outside the old key tables", async () => {
+  const ctx = createCommandContext();
+  setKeybindings(
+    new KeybindingsManager(TUI_KEYBINDINGS, {
+      "tui.select.confirm": "super+enter",
+      "tui.select.cancel": "f10",
+    })
+  );
+
+  try {
+    await openSelectDialog(ctx, { title: "Pick", items: [{ value: "one", label: "one" }] });
+  } finally {
+    setKeybindings(new KeybindingsManager(TUI_KEYBINDINGS));
+  }
+
+  const helpLine = ctx.uiState.customRenderHistory[0]?.at(-1) ?? "";
+  assert.match(helpLine, /super\+enter select/);
+  assert.match(helpLine, /f10 cancel/);
+  assert.doesNotMatch(helpLine, /Alt\+P/);
 });
 
 void test("selector navigation wraps from top to bottom", async () => {
@@ -193,113 +220,6 @@ void test("select dialog truncates long titles to the available width", async ()
   assert.ok(visibleWidth(renderedLines[0] ?? "") <= 12);
 });
 
-void test("resolveEditorDraft rejects multiple paste markers without reading the clipboard", async () => {
-  const ctx = createCommandContext({
-    editorText: "First [paste #1 3 chars]\nSecond [paste #2 3 chars]",
-  });
-
-  let execCalls = 0;
-  await assert.rejects(
-    () =>
-      resolveEditorDraft(ctx, () => {
-        execCalls += 1;
-        return Promise.resolve({ stdout: "abc", stderr: "", code: 0, killed: false });
-      }),
-    /Promptsmith found Pi paste markers/
-  );
-
-  assert.equal(execCalls, 0);
-});
-
-void test("resolveEditorDraft accepts clipboard text that contains marker-shaped text", async () => {
-  const ctx = createCommandContext({ editorText: "Paste here: [paste #1]" });
-
-  const resolved = await resolveEditorDraft(ctx, () =>
-    Promise.resolve({ stdout: "literal [paste #2]", stderr: "", code: 0, killed: false })
-  );
-
-  assert.equal(resolved, "Paste here: literal [paste #2]");
-});
-
-void test("resolveEditorDraft tries the Windows clipboard first on WSL", async () => {
-  const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
-  const originalWslDistro = process.env.WSL_DISTRO_NAME;
-  const originalTermuxVersion = process.env.TERMUX_VERSION;
-  const originalAndroidRoot = process.env.ANDROID_ROOT;
-
-  Object.defineProperty(process, "platform", { value: "linux", configurable: true });
-  process.env.WSL_DISTRO_NAME = "Ubuntu";
-  process.env.TERMUX_VERSION = "1.0.0";
-  delete process.env.ANDROID_ROOT;
-
-  try {
-    const ctx = createCommandContext({ editorText: "Paste here: [paste #1]" });
-    const commands: string[] = [];
-
-    const resolved = await resolveEditorDraft(ctx, (command) => {
-      commands.push(command);
-      if (command === "powershell.exe") {
-        return Promise.resolve({ stdout: "", stderr: "missing", code: 1, killed: false });
-      }
-      if (command === "wl-paste") {
-        return Promise.resolve({ stdout: "clipboard text", stderr: "", code: 0, killed: false });
-      }
-      return Promise.resolve({ stdout: "", stderr: "missing", code: 1, killed: false });
-    });
-
-    assert.equal(resolved, "Paste here: clipboard text");
-    assert.deepEqual(commands.slice(0, 3), ["powershell.exe", "termux-clipboard-get", "wl-paste"]);
-    assert.equal(commands.filter((command) => command === "termux-clipboard-get").length, 1);
-  } finally {
-    if (platformDescriptor) {
-      Object.defineProperty(process, "platform", platformDescriptor);
-    }
-    if (originalWslDistro === undefined) {
-      delete process.env.WSL_DISTRO_NAME;
-    } else {
-      process.env.WSL_DISTRO_NAME = originalWslDistro;
-    }
-    if (originalTermuxVersion === undefined) {
-      delete process.env.TERMUX_VERSION;
-    } else {
-      process.env.TERMUX_VERSION = originalTermuxVersion;
-    }
-    if (originalAndroidRoot === undefined) {
-      delete process.env.ANDROID_ROOT;
-    } else {
-      process.env.ANDROID_ROOT = originalAndroidRoot;
-    }
-  }
-});
-
-void test("resolveEditorDraft logs clipboard command failures before giving up", async () => {
-  const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
-  const originalConsoleError = console.error;
-  const loggedErrors: string[] = [];
-
-  Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
-  console.error = (...args: unknown[]) => {
-    loggedErrors.push(args.map((value) => String(value)).join(" "));
-  };
-
-  try {
-    const ctx = createCommandContext({ editorText: "Paste here: [paste #1]" });
-
-    await assert.rejects(
-      resolveEditorDraft(ctx, () => Promise.reject(new Error("pbpaste failed"))),
-      /Promptsmith found Pi paste markers/
-    );
-
-    assert.match(loggedErrors.join("\n"), /Promptsmith failed to read the clipboard/i);
-    assert.match(loggedErrors.join("\n"), /pbpaste failed/i);
-  } finally {
-    console.error = originalConsoleError;
-    if (platformDescriptor) {
-      Object.defineProperty(process, "platform", platformDescriptor);
-    }
-  }
-});
-
 void test("clearing the fixed enhancer model in fixed mode falls back to active mode", async () => {
   const runtime = createRuntimeState();
   runtime.replaceSettings({
@@ -324,6 +244,156 @@ void test("clearing the fixed enhancer model in fixed mode falls back to active 
 
   assert.equal(runtime.getSettings().enhancerModelMode, "active");
   assert.equal(runtime.getSettings().fixedEnhancerModel, undefined);
+});
+
+void test("clearing the fixed enhancer model keeps a family model picked in the meantime", async () => {
+  const runtime = createRuntimeState();
+  runtime.replaceSettings({
+    ...runtime.getSettings(),
+    enhancerModelMode: "fixed",
+    fixedEnhancerModel: { provider: "openai", id: "gpt-5-mini" },
+    familyEnhancerModels: { gpt: { provider: "openai", id: "gpt-5" } },
+  });
+
+  const ctx = createCommandContext();
+  Object.assign(ctx.ui, { custom: (_factory: unknown) => Promise.resolve("Clear") });
+
+  await runSettingsAction("fixedEnhancerModel", {
+    ctx,
+    runtime,
+    services: { refreshStatus: () => undefined },
+  });
+
+  assert.equal(runtime.getSettings().enhancerModelMode, "active");
+  assert.equal(runtime.getSettings().fixedEnhancerModel, undefined);
+  assert.deepEqual(runtime.getSettings().familyEnhancerModels, {
+    gpt: { provider: "openai", id: "gpt-5" },
+  });
+});
+
+void test("choosing family enhancer models in the settings ui keeps each pick", async () => {
+  const runtime = createRuntimeState();
+  runtime.replaceSettings({
+    ...runtime.getSettings(),
+    enhancerModelMode: "fixed",
+    fixedEnhancerModel: { provider: "openai", id: "gpt-5-mini" },
+  });
+
+  const ctx = createCommandContext();
+  const selections = ["openai/gpt-5", "anthropic/claude-sonnet-4"];
+  Object.assign(ctx.ui, {
+    custom: (_factory: unknown) => Promise.resolve(selections.shift()),
+  });
+  const services = { refreshStatus: () => undefined };
+
+  await runSettingsAction("gptEnhancerModel", { ctx, runtime, services });
+
+  assert.equal(runtime.getSettings().enhancerModelMode, "fixed");
+  assert.deepEqual(runtime.getSettings().fixedEnhancerModel, {
+    provider: "openai",
+    id: "gpt-5-mini",
+  });
+  assert.deepEqual(runtime.getSettings().familyEnhancerModels, {
+    gpt: { provider: "openai", id: "gpt-5" },
+  });
+  assert.match(
+    ctx.uiState.notifications.at(-1)?.message ?? "",
+    /GPT-style enhancer model set to openai\/gpt-5\. Choose a Claude-style model too/
+  );
+
+  await runSettingsAction("claudeEnhancerModel", { ctx, runtime, services });
+
+  assert.equal(runtime.getSettings().enhancerModelMode, "family-linked");
+  assert.equal(runtime.getSettings().fixedEnhancerModel, undefined);
+  assert.deepEqual(runtime.getSettings().familyEnhancerModels, {
+    gpt: { provider: "openai", id: "gpt-5" },
+    claude: { provider: "anthropic", id: "claude-sonnet-4" },
+  });
+  assert.equal(
+    ctx.uiState.notifications.at(-1)?.message,
+    "Claude-style enhancer model set to anthropic/claude-sonnet-4."
+  );
+});
+
+void test("picking a fixed model in the settings ui keeps a family model picked earlier", async () => {
+  const runtime = createRuntimeState();
+  const ctx = createCommandContext();
+  const selections = ["openai/gpt-5", "anthropic/claude-haiku", "anthropic/claude-sonnet-4"];
+  Object.assign(ctx.ui, {
+    custom: (_factory: unknown) => Promise.resolve(selections.shift()),
+  });
+  const services = { refreshStatus: () => undefined };
+
+  await runSettingsAction("gptEnhancerModel", { ctx, runtime, services });
+  await runSettingsAction("fixedEnhancerModel", { ctx, runtime, services });
+
+  assert.equal(runtime.getSettings().enhancerModelMode, "fixed");
+  assert.deepEqual(runtime.getSettings().familyEnhancerModels, {
+    gpt: { provider: "openai", id: "gpt-5" },
+  });
+
+  await runSettingsAction("claudeEnhancerModel", { ctx, runtime, services });
+
+  assert.equal(runtime.getSettings().enhancerModelMode, "family-linked");
+  assert.equal(runtime.getSettings().fixedEnhancerModel, undefined);
+  assert.deepEqual(runtime.getSettings().familyEnhancerModels, {
+    gpt: { provider: "openai", id: "gpt-5" },
+    claude: { provider: "anthropic", id: "claude-sonnet-4" },
+  });
+  assert.equal(
+    ctx.uiState.notifications.at(-1)?.message,
+    "Claude-style enhancer model set to anthropic/claude-sonnet-4."
+  );
+});
+
+void test("choosing active mode in the settings ui keeps family model picks", async () => {
+  const runtime = createRuntimeState();
+  runtime.replaceSettings({
+    ...runtime.getSettings(),
+    enhancerModelMode: "fixed",
+    fixedEnhancerModel: { provider: "openai", id: "gpt-5-mini" },
+  });
+  const ctx = createCommandContext();
+  const selections = ["openai/gpt-5", "active — use the currently selected Pi model"];
+  Object.assign(ctx.ui, {
+    custom: (_factory: unknown) => Promise.resolve(selections.shift()),
+  });
+  const services = { refreshStatus: () => undefined };
+
+  await runSettingsAction("gptEnhancerModel", { ctx, runtime, services });
+  await runSettingsAction("enhancerModelMode", { ctx, runtime, services });
+
+  assert.equal(runtime.getSettings().enhancerModelMode, "active");
+  assert.equal(runtime.getSettings().fixedEnhancerModel, undefined);
+  assert.deepEqual(runtime.getSettings().familyEnhancerModels, {
+    gpt: { provider: "openai", id: "gpt-5" },
+  });
+});
+
+void test("clearing one family enhancer model keeps the other", async () => {
+  const runtime = createRuntimeState();
+  runtime.replaceSettings({
+    ...runtime.getSettings(),
+    enhancerModelMode: "family-linked",
+    familyEnhancerModels: {
+      gpt: { provider: "openai", id: "gpt-5" },
+      claude: { provider: "anthropic", id: "claude-sonnet-4" },
+    },
+  });
+
+  const ctx = createCommandContext();
+  Object.assign(ctx.ui, { custom: (_factory: unknown) => Promise.resolve("Clear") });
+
+  await runSettingsAction("gptEnhancerModel", {
+    ctx,
+    runtime,
+    services: { refreshStatus: () => undefined },
+  });
+
+  assert.equal(runtime.getSettings().enhancerModelMode, "active");
+  assert.deepEqual(runtime.getSettings().familyEnhancerModels, {
+    claude: { provider: "anthropic", id: "claude-sonnet-4" },
+  });
 });
 
 void test("exact override manual routing picker omits the Clear option", async () => {
@@ -628,5 +698,26 @@ void test("enhancement retries once when the first model response breaks the sen
   assert.doesNotMatch(
     ctx.uiState.notifications.map((entry) => entry.message).join("\n"),
     /invalid model output/i
+  );
+});
+
+void test("resetting the shortcut to Alt+P warns where pi keeps Alt+P for itself", async () => {
+  const runtime = createRuntimeState({ defaultShortcutReservedAction: "app.model.cycleBackward" });
+  runtime.replaceSettings({ ...runtime.getSettings(), shortcutKey: "ctrl+alt+p" });
+  const ctx = createCommandContext();
+  Object.assign(ctx.ui, {
+    custom: (_factory: unknown) => Promise.resolve("Reset to Alt+P"),
+  });
+
+  await runSettingsAction("shortcutEnabled", {
+    ctx,
+    runtime,
+    services: { refreshStatus: () => undefined },
+  });
+
+  assert.equal(runtime.getSettings().shortcutKey, "alt+p");
+  assert.match(
+    ctx.uiState.notifications.at(-1)?.message ?? "",
+    /^Keyboard shortcut reset to Alt\+P\. Pi uses Alt\+P for the previous model, so it will not run Promptsmith/
   );
 });

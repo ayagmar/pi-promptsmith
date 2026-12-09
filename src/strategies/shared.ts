@@ -1,5 +1,5 @@
 import { buildSentinelReminder } from "../parser.js";
-import type { PromptsmithContextPayload } from "../types.js";
+import { type PromptsmithContextPayload } from "../types.js";
 
 export function buildSharedSystemPrompt(
   targetStyle: "GPT-style" | "Claude-style",
@@ -69,6 +69,6 @@ export function buildSharedContextSections(context: PromptsmithContextPayload): 
   return sections.join("\n\n");
 }
 
-export function section(name: string, body: string): string {
+function section(name: string, body: string): string {
   return `<${name}>\n${body}\n</${name}>`;
 }
