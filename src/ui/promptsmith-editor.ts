@@ -83,31 +83,33 @@ export class PromptsmithEditorShortcut {
       if (this.state.shortcutKey === shortcutKey) {
         return;
       }
-      if (!this.ownsEditor(ctx)) {
-        // Another extension wrapped or replaced the editor since; Promptsmith's
-        // handler reads the live settings, so it already follows the new key.
-        this.state = { ...this.state, shortcutKey, effectiveKey: undefined };
-        return;
-      }
     }
 
+    // A new key wraps the original editor again, or, when another extension has
+    // replaced Promptsmith's since, that extension's editor.
     const previousFactory =
-      this.state.kind === "installed" ? this.state.previousFactory : ctx.ui.getEditorComponent();
+      this.state.kind === "installed" && this.ownsEditor(ctx)
+        ? this.state.previousFactory
+        : ctx.ui.getEditorComponent();
     const factory: NonNullable<EditorFactory> = (tui, theme, keybindings) => {
       const effectiveKey = getCustomShortcutKey(
         this.getSettings(),
         keybindings.getEffectiveConfig()
       );
-      if (this.state.kind === "installed" && this.state.shortcutKey === shortcutKey) {
+      if (this.state.kind === "installed" && this.state.factory === factory) {
         this.state = { ...this.state, effectiveKey };
       }
 
       const editor =
         previousFactory?.(tui, theme, keybindings) ??
         createBasePromptsmithEditor(tui, theme, keybindings);
-      return attachPromptsmithShortcut(editor, keybindings, this.getSettings, () =>
-        this.onShortcut(ctx)
-      );
+      // An editor built from an earlier install (kept inside another extension's
+      // editor) stays inert, so one key press never starts two runs.
+      return attachPromptsmithShortcut(editor, keybindings, this.getSettings, () => {
+        if (this.isCurrent(factory)) {
+          this.onShortcut(ctx);
+        }
+      });
     };
     this.state = {
       kind: "installed",
@@ -125,6 +127,10 @@ export class PromptsmithEditorShortcut {
       ctx.ui.setEditorComponent(this.state.previousFactory);
     }
     this.state = { kind: "not-installed" };
+  }
+
+  private isCurrent(factory: EditorFactory): boolean {
+    return this.state.kind === "installed" && this.state.factory === factory;
   }
 
   private ownsEditor(ctx: ExtensionContext): boolean {
