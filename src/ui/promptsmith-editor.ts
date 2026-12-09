@@ -1,6 +1,10 @@
-import { CustomEditor, type KeybindingsManager } from "@earendil-works/pi-coding-agent";
+import {
+  CustomEditor,
+  type ExtensionContext,
+  type KeybindingsManager,
+} from "@earendil-works/pi-coding-agent";
 import { type EditorComponent, type EditorTheme, type TUI } from "@earendil-works/pi-tui";
-import { matchesCustomShortcut } from "../shortcut-key.js";
+import { getCustomShortcutKey, matchesCustomShortcut } from "../shortcut-key.js";
 import { type PromptsmithSettings } from "../types.js";
 
 export function createBasePromptsmithEditor(
@@ -12,7 +16,7 @@ export function createBasePromptsmithEditor(
   return new CustomEditor(tui, theme, keybindings, { embedWorkingStatus: true });
 }
 
-export function attachPromptsmithShortcut(
+function attachPromptsmithShortcut(
   editor: EditorComponent,
   keybindings: KeybindingsManager,
   getSettings: () => PromptsmithSettings,
@@ -30,4 +34,78 @@ export function attachPromptsmithShortcut(
   };
 
   return editor;
+}
+
+type EditorFactory = ReturnType<ExtensionContext["ui"]["getEditorComponent"]>;
+
+/**
+ * Whether Promptsmith's editor (which handles a custom shortcut) is installed.
+ * `previousFactory` is the editor it wraps and puts back on uninstall.
+ * `effectiveKey` is set once pi builds the editor and the shortcut is checked
+ * against pi's live keybindings; until then, and when pi holds the key, it is unset.
+ */
+type EditorShortcutState =
+  | { kind: "not-installed" }
+  | {
+      kind: "installed";
+      shortcutKey: string;
+      previousFactory: EditorFactory;
+      effectiveKey: string | undefined;
+    };
+
+export class PromptsmithEditorShortcut {
+  private state: EditorShortcutState = { kind: "not-installed" };
+
+  constructor(
+    private readonly getSettings: () => PromptsmithSettings,
+    private readonly onShortcut: (ctx: ExtensionContext) => void
+  ) {}
+
+  /** The custom shortcut that currently triggers Promptsmith, if any. */
+  get effectiveKey(): string | undefined {
+    return this.state.kind === "installed" ? this.state.effectiveKey : undefined;
+  }
+
+  /** Installs, re-keys or removes the editor to match the saved shortcut. */
+  sync(ctx: ExtensionContext): void {
+    if (ctx.mode !== "tui") {
+      return;
+    }
+
+    const shortcutKey = getCustomShortcutKey(this.getSettings());
+    if (!shortcutKey) {
+      this.uninstall(ctx);
+      return;
+    }
+    if (this.state.kind === "installed" && this.state.shortcutKey === shortcutKey) {
+      return;
+    }
+
+    const previousFactory =
+      this.state.kind === "installed" ? this.state.previousFactory : ctx.ui.getEditorComponent();
+    this.state = { kind: "installed", shortcutKey, previousFactory, effectiveKey: undefined };
+    ctx.ui.setEditorComponent((tui, theme, keybindings) => {
+      const effectiveKey = getCustomShortcutKey(
+        this.getSettings(),
+        keybindings.getEffectiveConfig()
+      );
+      if (this.state.kind === "installed" && this.state.shortcutKey === shortcutKey) {
+        this.state = { ...this.state, effectiveKey };
+      }
+
+      const editor =
+        previousFactory?.(tui, theme, keybindings) ??
+        createBasePromptsmithEditor(tui, theme, keybindings);
+      return attachPromptsmithShortcut(editor, keybindings, this.getSettings, () =>
+        this.onShortcut(ctx)
+      );
+    });
+  }
+
+  uninstall(ctx: ExtensionContext): void {
+    if (this.state.kind === "installed") {
+      ctx.ui.setEditorComponent(this.state.previousFactory);
+    }
+    this.state = { kind: "not-installed" };
+  }
 }

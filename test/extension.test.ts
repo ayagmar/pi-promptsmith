@@ -161,17 +161,21 @@ void test("session shutdown restores an existing custom editor component", async
   }
   assert.notEqual(ctx.ui.getEditorComponent(), existingFactory);
 
+  // Re-keying wraps the original editor again, not Promptsmith's own wrapper.
+  runtime.persistSettings({ ...runtime.getSettings(), shortcutKey: "ctrl+alt+o" });
+  for (const handler of harness.events.get("model_select") ?? []) {
+    await handler({}, ctx);
+  }
   for (const handler of harness.events.get("session_shutdown") ?? []) {
     await handler({}, ctx);
   }
 
   const history = ctx.uiState.editorComponentHistory;
+  assert.deepEqual(
+    history.map((entry) => entry.kind),
+    ["set", "set", "set"]
+  );
   assert.equal(ctx.ui.getEditorComponent(), existingFactory);
-  assert.equal(history.length, 2);
-  assert.equal(history[0]?.kind, "set");
-  assert.equal(history[1]?.kind, "set");
-  assert.notEqual(history[0]?.kind === "set" ? history[0].factory : undefined, existingFactory);
-  assert.equal(history[1]?.kind === "set" ? history[1].factory : undefined, existingFactory);
 });
 
 void test("session shutdown clears the custom editor component", async () => {
