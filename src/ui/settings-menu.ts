@@ -2,6 +2,7 @@ import { formatShortcutKey } from "../shortcut-key.js";
 import {
   type ModelRef,
   type PromptsmithAutoSendBusyBehavior,
+  type PromptsmithFamily,
   type PromptsmithSettings,
 } from "../types.js";
 import { type SelectDialogItem } from "./select-dialog.js";
@@ -16,6 +17,7 @@ export type SettingsMenuOptionId =
   | "fixedEnhancerModel"
   | "gptEnhancerModel"
   | "claudeEnhancerModel"
+  | "geminiEnhancerModel"
   | "includeRecentConversation"
   | "includeProjectMetadata"
   | "enhancementTimeoutMs"
@@ -34,12 +36,13 @@ export const TARGET_FAMILY_OPTIONS = [
   "auto — match the current model family",
   "gpt — always rewrite in GPT-style",
   "claude — always rewrite in Claude-style",
+  "gemini — always rewrite in Gemini-style",
 ] as const;
 
 export const ENHANCER_MODEL_OPTIONS = [
   "active — use the currently selected Pi model",
   "fixed — always use one specific model",
-  "family-linked — use one model for GPT-style and another for Claude-style",
+  "family-linked — use a separate model per prompt style",
 ] as const;
 
 export const REWRITE_STRENGTH_OPTIONS = [
@@ -59,10 +62,11 @@ export const AUTO_SEND_BUSY_BEHAVIOR_OPTIONS = [
   "follow-up — wait until Pi becomes idle",
 ] as const;
 
-export const FAMILY_OPTIONS = [
-  "gpt — direct, concise, sectioned",
-  "claude — explicit, strongly structured, XML-friendly",
-] as const;
+export const FAMILY_OPTION_LABELS: Record<PromptsmithFamily, string> = {
+  gpt: "gpt — outcome first, success criteria, lean",
+  claude: "claude — explicit scope, XML tags around pasted material",
+  gemini: "gemini — direct goal, constraints first, ask last",
+};
 
 export function buildSettingsMenuOptions(
   settings: PromptsmithSettings
@@ -90,7 +94,7 @@ export function buildSettingsMenuOptions(
       "targetFamilyMode",
       "Prompt style target",
       describeTargetFamilyMode(settings),
-      "Choose GPT-style versus Claude-style output."
+      "Choose GPT-, Claude- or Gemini-style output."
     ),
     fallbackFamily: createSettingsMenuItem(
       "fallbackFamily",
@@ -121,6 +125,12 @@ export function buildSettingsMenuOptions(
       "Claude-style enhancer model",
       formatModelRef(settings.familyEnhancerModels?.claude),
       "Used only when enhancer model choice is family-linked."
+    ),
+    geminiEnhancerModel: createSettingsMenuItem(
+      "geminiEnhancerModel",
+      "Gemini-style enhancer model",
+      formatModelRef(settings.familyEnhancerModels?.gemini),
+      "Optional, family-linked only. Unset: the unknown-model default style's model."
     ),
     includeRecentConversation: createSettingsMenuItem(
       "includeRecentConversation",
@@ -215,6 +225,8 @@ export function describeSelectedTargetFamilyMode(
       return TARGET_FAMILY_OPTIONS[1];
     case "claude":
       return TARGET_FAMILY_OPTIONS[2];
+    case "gemini":
+      return TARGET_FAMILY_OPTIONS[3];
   }
 }
 
@@ -274,6 +286,7 @@ export function parseLabeledTargetFamilyMode(
   if (value?.startsWith("auto")) return "auto";
   if (value?.startsWith("gpt")) return "gpt";
   if (value?.startsWith("claude")) return "claude";
+  if (value?.startsWith("gemini")) return "gemini";
   return undefined;
 }
 
@@ -349,6 +362,8 @@ function describeTargetFamilyMode(settings: PromptsmithSettings): string {
       return "Force GPT-style";
     case "claude":
       return "Force Claude-style";
+    case "gemini":
+      return "Force Gemini-style";
   }
 }
 

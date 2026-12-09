@@ -90,6 +90,26 @@ void test("built-in routing recognizes gateway and Bedrock model ids", () => {
     assert.deepEqual([id, resolved.family, resolved.source], [id, "gpt", "builtin"]);
   }
 
+  // Model names win over the provider, since gateways and clouds serve several vendors;
+  // the provider only decides for a vendor's own models whose names do not say it.
+  for (const [provider, id, family] of [
+    ["google", "gemini-4-carbon", "gemini"],
+    ["google-vertex", "gemini-3.1-pro-preview", "gemini"],
+    ["openrouter", "google/gemini-3.5-flash", "gemini"],
+    ["google", "gemma-4-31b-it", "gemini"],
+    ["google-vertex", "claude-opus-5-5", "claude"],
+    ["github-copilot", "gemini-3.1-pro-preview", "gemini"],
+    ["github-copilot", "claude-sonnet-5-5", "claude"],
+    ["kimi-coding", "k3.1-pro", "claude"],
+    ["moonshotai-cn", "kimi-k3", "claude"],
+    ["openai-codex", "gpt-6.2-sol", "gpt"],
+    ["openai", "chat-latest", "gpt"],
+    ["azure", "gpt-6-astra", "gpt"],
+  ] as const) {
+    const resolved = resolveTargetFamily(settings, createModel({ provider, id }));
+    assert.deepEqual([provider, id, resolved.family], [provider, id, family]);
+  }
+
   const unknown = resolveTargetFamily(
     settings,
     createModel({ provider: "openrouter", id: "mistralai/mistral-large" })
@@ -206,6 +226,44 @@ void test("resolveEnhancerModel validates the enhancer configuration", () => {
       ),
     /unsupported enhancer-model mode: bogus/i
   );
+});
+
+void test("a family-linked setup saved before Gemini routing keeps working for Gemini models", () => {
+  const gpt = createModel({ provider: "openai", id: "gpt-6-luna" });
+  const claude = createModel({ provider: "anthropic", id: "claude-haiku-5-5" });
+  const gemini = createModel({ provider: "google", id: "gemini-3.5-flash" });
+  const ctx = createCommandContext({ model: gemini, allModels: [gpt, claude, gemini] });
+
+  // As saved by 0.4: no gemini entry, and Gemini models used to route to the fallback family.
+  const saved = sanitizeSettings(
+    JSON.parse(
+      JSON.stringify({
+        version: 1,
+        enhancerModelMode: "family-linked",
+        fallbackFamily: "claude",
+        familyEnhancerModels: {
+          gpt: { provider: "openai", id: "gpt-6-luna" },
+          claude: { provider: "anthropic", id: "claude-haiku-5-5" },
+        },
+      })
+    )
+  );
+  assert.ok(saved);
+  const family = resolveTargetFamily(saved, gemini).family;
+  assert.equal(family, "gemini");
+  assert.equal(resolveEnhancerModel(saved, family, gemini, ctx.modelRegistry).model, claude);
+
+  // A Gemini model, once chosen, is saved and used.
+  const withGemini = sanitizeSettings(
+    JSON.parse(
+      JSON.stringify(
+        setFamilyEnhancerModel(saved, "gemini", { provider: "google", id: "gemini-3.5-flash" })
+      )
+    )
+  );
+  assert.ok(withGemini);
+  assert.equal(resolveEnhancerModel(withGemini, "gemini", gemini, ctx.modelRegistry).model, gemini);
+  assert.equal(withGemini.enhancerModelMode, "family-linked");
 });
 
 void test("setFamilyEnhancerModel keeps a single pick until both families are set", () => {

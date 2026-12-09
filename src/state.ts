@@ -15,9 +15,11 @@ import {
   type ExactModelOverride,
   type FamilyEnhancerModels,
   type FamilyOverride,
+  isPromptsmithFamily,
   type ModelRef,
   type PromptsmithDraftResolution,
   type PromptsmithEnhancementAttempt,
+  type PromptsmithFamily,
   type PromptsmithSettings,
 } from "./types.js";
 import { UndoManager } from "./undo.js";
@@ -189,7 +191,10 @@ export function sanitizeSettings(value: unknown): PromptsmithSettings | undefine
     shortcutEnabled: readBoolean(value.shortcutEnabled, DEFAULT_SETTINGS.shortcutEnabled),
     shortcutKey: readShortcutKey(value.shortcutKey),
     targetFamilyMode: readTargetFamilyMode(value.targetFamilyMode),
-    fallbackFamily: readFamily(value.fallbackFamily, DEFAULT_SETTINGS.fallbackFamily),
+    fallbackFamily:
+      value.fallbackFamily === "gpt" || value.fallbackFamily === "claude"
+        ? value.fallbackFamily
+        : DEFAULT_SETTINGS.fallbackFamily,
     exactModelOverrides: sanitizeExactOverrides(value.exactModelOverrides),
     familyOverrides: sanitizeFamilyOverrides(value.familyOverrides),
     enhancerModelMode: readEnhancerModelMode(value.enhancerModelMode),
@@ -236,6 +241,9 @@ export function cloneSettings(settings: PromptsmithSettings): PromptsmithSetting
               : {}),
             ...(settings.familyEnhancerModels.claude
               ? { claude: { ...settings.familyEnhancerModels.claude } }
+              : {}),
+            ...(settings.familyEnhancerModels.gemini
+              ? { gemini: { ...settings.familyEnhancerModels.gemini } }
               : {}),
           },
         }
@@ -336,10 +344,12 @@ function sanitizeFamilyEnhancerModels(value: unknown): FamilyEnhancerModels | un
   if (!isRecord(value)) return undefined;
   const gpt = sanitizeModelRef(value.gpt);
   const claude = sanitizeModelRef(value.claude);
-  if (!gpt && !claude) return undefined;
+  const gemini = sanitizeModelRef(value.gemini);
+  if (!gpt && !claude && !gemini) return undefined;
   return {
     ...(gpt ? { gpt } : {}),
     ...(claude ? { claude } : {}),
+    ...(gemini ? { gemini } : {}),
   };
 }
 
@@ -350,8 +360,8 @@ function readBoolean(value: unknown, fallback: boolean): boolean {
 function readFamily<TFallback extends string | undefined>(
   value: unknown,
   fallback: TFallback
-): "gpt" | "claude" | TFallback {
-  return value === "gpt" || value === "claude" ? value : fallback;
+): PromptsmithFamily | TFallback {
+  return isPromptsmithFamily(value) ? value : fallback;
 }
 
 function readShortcutKey(value: unknown): string {
@@ -363,9 +373,7 @@ function readShortcutKey(value: unknown): string {
 }
 
 function readTargetFamilyMode(value: unknown): PromptsmithSettings["targetFamilyMode"] {
-  return value === "auto" || value === "gpt" || value === "claude"
-    ? value
-    : DEFAULT_SETTINGS.targetFamilyMode;
+  return value === "auto" || isPromptsmithFamily(value) ? value : DEFAULT_SETTINGS.targetFamilyMode;
 }
 
 function readEnhancerModelMode(value: unknown): PromptsmithSettings["enhancerModelMode"] {

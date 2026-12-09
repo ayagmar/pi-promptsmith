@@ -1,4 +1,4 @@
-import { type PromptsmithSettings } from "./types.js";
+import { PROMPTSMITH_FAMILIES, type PromptsmithSettings } from "./types.js";
 
 export const EXTENSION_NAME = "pi-promptsmith";
 export const EXTENSION_COMMAND = "promptsmith";
@@ -45,6 +45,15 @@ export const DEFAULT_SETTINGS: PromptsmithSettings = {
   enhancementTimeoutMs: DEFAULT_ENHANCEMENT_TIMEOUT_MS,
 };
 
+const FAMILY_ARG = PROMPTSMITH_FAMILIES.join("|");
+export const FAMILY_LINKED_USAGE =
+  "enhancer-model family-linked <gpt-provider>/<gpt-id> <claude-provider>/<claude-id> [<gemini-provider>/<gemini-id>]";
+export const MAP_USAGE = {
+  active: `map active <${FAMILY_ARG}>`,
+  set: `map set <provider>/<id> <${FAMILY_ARG}>`,
+  add: `map add <pattern> <${FAMILY_ARG}>`,
+};
+
 export const HELP_LINES = [
   `/${EXTENSION_COMMAND}`,
   `/${EXTENSION_COMMAND} undo`,
@@ -52,14 +61,14 @@ export const HELP_LINES = [
   `/${EXTENSION_COMMAND} settings`,
   `/${EXTENSION_COMMAND} reset-settings`,
   `/${EXTENSION_COMMAND} enable|disable`,
-  `/${EXTENSION_COMMAND} family auto|gpt|claude`,
+  `/${EXTENSION_COMMAND} family auto|${FAMILY_ARG}`,
   `/${EXTENSION_COMMAND} mode auto|plain|execution-contract`,
   `/${EXTENSION_COMMAND} enhancer-model active`,
   `/${EXTENSION_COMMAND} enhancer-model fixed <provider>/<id>`,
-  `/${EXTENSION_COMMAND} enhancer-model family-linked <gpt-provider>/<gpt-id> <claude-provider>/<claude-id>`,
-  `/${EXTENSION_COMMAND} map active <gpt|claude>`,
-  `/${EXTENSION_COMMAND} map set <provider>/<id> <gpt|claude>`,
-  `/${EXTENSION_COMMAND} map add <pattern> <gpt|claude>`,
+  `/${EXTENSION_COMMAND} ${FAMILY_LINKED_USAGE}`,
+  `/${EXTENSION_COMMAND} ${MAP_USAGE.active}`,
+  `/${EXTENSION_COMMAND} ${MAP_USAGE.set}`,
+  `/${EXTENSION_COMMAND} ${MAP_USAGE.add}`,
   `/${EXTENSION_COMMAND} map remove <pattern>`,
   `/${EXTENSION_COMMAND} conversation on|off`,
   `/${EXTENSION_COMMAND} project-metadata on|off`,

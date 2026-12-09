@@ -1,40 +1,70 @@
+import { type Context, type Message } from "@earendil-works/pi-ai";
+import { buildRewriteInstructions } from "../contracts.js";
 import { buildSentinelReminder } from "../parser.js";
 import { type PromptsmithContextPayload } from "../types.js";
+import { FAMILY_PROFILES, type FamilyProfile } from "./families.js";
 
-export function buildSharedSystemPrompt(
-  targetStyle: "GPT-style" | "Claude-style",
-  extraInstructions: string[] = []
-): string {
+export function buildStrategyRequest(context: PromptsmithContextPayload): Context {
+  const profile = FAMILY_PROFILES[context.targetFamily];
+  const userMessage: Message = {
+    role: "user",
+    timestamp: Date.now(),
+    content: [
+      {
+        type: "text",
+        text: [
+          section("rewrite_instructions", buildRewriteInstructions(context).join("\n")),
+          section(
+            "target_model_guidance",
+            [
+              `Apply ${profile.source} to the rewrite:`,
+              ...profile.rules.map((rule) => `- ${rule}`),
+            ].join("\n")
+          ),
+          buildContextSections(context),
+        ].join("\n\n"),
+      },
+    ],
+  };
+
+  return { systemPrompt: buildSystemPrompt(profile, context), messages: [userMessage] };
+}
+
+function buildSystemPrompt(profile: FamilyProfile, context: PromptsmithContextPayload): string {
   return [
-    `You are Promptsmith, an expert ${targetStyle} prompt rewriter.`,
-    "Follow the resolved rewrite mode from the provided context.",
-    "If the resolved rewrite mode is plain, rewrite the draft into a stronger prompt without deliberately compiling it into an execution contract.",
-    "If the resolved rewrite mode is execution-contract, compile the draft into a concise, executable task contract for a Pi coding-agent workflow.",
-    "Preserve the user's original intent.",
-    "Preserve explicit constraints, file paths, commands, APIs, acceptance criteria, and other concrete details.",
-    "Do not invent facts, requirements, files, commands, or context that the user did not provide.",
-    "Avoid speculative implementation details, generic filler, and duplicated sections.",
-    "Keep the output concise and natural for the target model family.",
-    ...extraInstructions,
-    "Do not add commentary about your rewrite.",
-    "Do not use tools.",
+    `You are Promptsmith. You rewrite a user's draft into the prompt a ${profile.label} model, working as a Pi coding agent, will act on. Your rewrite replaces the draft in the user's editor, so it must read as the user's own request, addressed to the agent.`,
+    "",
+    "Keep:",
+    "- The user's intent and scope. The rewrite asks for the same work, not more or less.",
+    "- Every concrete detail exactly as written: file paths, commands, identifiers, error text, URLs, numbers, quoted text and acceptance criteria.",
+    context.preserveCodeBlocks
+      ? "- Code blocks and inline code byte for byte; the user turned on code preservation."
+      : "- The meaning of code blocks; you may trim or reformat them where that makes the prompt clearer.",
+    "",
+    "For every target model:",
+    "- Make the action level plain. If the user wants an explanation, review or plan, the prompt asks for a report and no edits. If the user wants a change, it asks the agent to make it and run the relevant checks.",
+    "- Write instructions as direct requests ('Change X so that Y'), not questions or suggestions, so the agent acts on them.",
+    "- Keep absolute words (always, never, must, only) for real invariants and give each its scope. Write judgment calls as conditional rules, and drop capitals or 'CRITICAL' used for emphasis: current models over-apply shouted rules.",
+    "- State each rule once, and remove contradictions and filler; contradictory rules make agents less reliable than missing ones.",
+    "",
+    "Do not:",
+    "- Invent facts, files, commands, requirements or context the draft and the context sections do not give. When the agent will need something the draft lacks, tell it how to find it out instead.",
+    "- Answer the draft or do its task. You only rewrite it, and you do not use tools.",
+    "- Comment on your rewrite.",
+    "",
     buildSentinelReminder(),
   ].join("\n");
 }
 
-export function buildSharedContextSections(context: PromptsmithContextPayload): string {
-  const sections = [
-    section("resolved_target_family", context.targetFamily),
-    section("rewrite_strength", context.rewriteStrength),
-    section("configured_rewrite_mode", context.configuredRewriteMode),
-    section("effective_rewrite_mode", context.effectiveRewriteMode),
-    section("resolved_intent", context.intent),
-    section("preserve_code_blocks", context.preserveCodeBlocks ? "true" : "false"),
-  ];
+function buildContextSections(context: PromptsmithContextPayload): string {
+  const sections: string[] = [];
 
   if (context.activeModel) {
     sections.push(
-      section("active_model", `${context.activeModel.provider}/${context.activeModel.id}`)
+      section(
+        "target_model",
+        `${context.activeModel.provider}/${context.activeModel.id} (${FAMILY_PROFILES[context.targetFamily].label} family)`
+      )
     );
   }
 
@@ -42,7 +72,11 @@ export function buildSharedContextSections(context: PromptsmithContextPayload): 
     sections.push(
       section(
         "recent_conversation",
-        context.recentConversation.map((entry) => `[${entry.role}] ${entry.text}`).join("\n\n")
+        [
+          "Recent turns of the session, for resolving references in the draft such as 'that bug' or 'the same file'. Carry over only what the draft depends on.",
+          "",
+          context.recentConversation.map((entry) => `[${entry.role}] ${entry.text}`).join("\n\n"),
+        ].join("\n")
       )
     );
   }
@@ -50,11 +84,11 @@ export function buildSharedContextSections(context: PromptsmithContextPayload): 
   if (context.projectMetadata) {
     sections.push(
       section(
-        "project_metadata",
+        "project",
         [
           `cwd: ${context.projectMetadata.cwd}`,
           ...(context.projectMetadata.gitBranch
-            ? [`git_branch: ${context.projectMetadata.gitBranch}`]
+            ? [`git branch: ${context.projectMetadata.gitBranch}`]
             : []),
         ].join("\n")
       )
@@ -62,7 +96,12 @@ export function buildSharedContextSections(context: PromptsmithContextPayload): 
   }
 
   if (context.droppedContext.length > 0) {
-    sections.push(section("dropped_optional_context", context.droppedContext.join(", ")));
+    sections.push(
+      section(
+        "omitted_context",
+        `Left out to fit the enhancer's context window: ${context.droppedContext.join(", ")}.`
+      )
+    );
   }
 
   if (context.slashCommand) {

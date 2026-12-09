@@ -37,9 +37,9 @@ export function clearFixedEnhancerModel(settings: PromptsmithSettings): Promptsm
   return next;
 }
 
-// One family model is kept on its own until the other family has a model too.
+// One family model is kept on its own until GPT and Claude both have a model.
 // Only then does the enhancer switch to family-linked mode, so the current mode
-// (and its fixed model) keeps working in between.
+// (and its fixed model) keeps working in between. The Gemini model is optional.
 export function setFamilyEnhancerModel(
   settings: PromptsmithSettings,
   family: PromptsmithFamily,
@@ -62,8 +62,8 @@ export function setFamilyEnhancerModel(
   return next;
 }
 
-// Family-linked mode needs both models, so clearing one falls back to the active
-// model while the other family keeps its selection.
+// Family-linked mode needs the GPT and Claude models, so clearing one of them falls
+// back to the active model while the other families keep their selection.
 export function clearFamilyEnhancerModel(
   settings: PromptsmithSettings,
   family: PromptsmithFamily
@@ -74,10 +74,12 @@ export function clearFamilyEnhancerModel(
   const next: PromptsmithSettings = {
     ...settings,
     enhancerModelMode:
-      settings.enhancerModelMode === "family-linked" ? "active" : settings.enhancerModelMode,
+      settings.enhancerModelMode === "family-linked" && family !== "gemini"
+        ? "active"
+        : settings.enhancerModelMode,
     familyEnhancerModels,
   };
-  if (!familyEnhancerModels.gpt && !familyEnhancerModels.claude) {
+  if (!familyEnhancerModels.gpt && !familyEnhancerModels.claude && !familyEnhancerModels.gemini) {
     delete next.familyEnhancerModels;
   }
   return next;

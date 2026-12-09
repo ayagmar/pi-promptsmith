@@ -1,90 +1,59 @@
 import {
   type PromptsmithContextPayload,
-  type PromptsmithFamily,
+  type PromptsmithEffectiveRewriteMode,
+  type PromptsmithRewriteStrength,
   type PromptsmithTaskIntent,
 } from "./types.js";
 
-export function buildStrategyInstructions(
-  family: PromptsmithFamily,
-  context: PromptsmithContextPayload
-): string[] {
-  return context.effectiveRewriteMode === "execution-contract"
-    ? buildExecutionContractInstructions(family, context.intent)
-    : buildPlainRewriteInstructions(family, context.intent);
-}
-
-function buildPlainRewriteInstructions(
-  family: PromptsmithFamily,
-  intent: PromptsmithTaskIntent
-): string[] {
+/** Family-neutral instructions: what to produce for this mode, strength and intent. */
+export function buildRewriteInstructions(context: PromptsmithContextPayload): string[] {
   return [
-    `Rewrite the draft into a stronger ${describeFamily(family)} prompt.`,
-    family === "claude"
-      ? "Use explicit structure when it materially improves clarity, but do not force XML or rigid sections."
-      : "Use direct, practical wording with compact sections only when they materially improve clarity.",
-    intent === "explain"
-      ? "Keep it primarily explanatory instead of turning it into an execution plan."
-      : "Improve clarity, scope, and output expectations without turning it into a rigid execution contract unless the draft already asks for that.",
-    "Keep the rewrite concise, concrete, and faithful to the user's wording and scope.",
-    "Avoid filler, speculative best-practice lists, and duplicated instructions.",
+    describeMode(context.effectiveRewriteMode),
+    describeStrength(context.rewriteStrength),
+    ...(context.effectiveRewriteMode === "execution-contract"
+      ? [describeIntent(context.intent)]
+      : context.intent === "explain"
+        ? ["The user wants an explanation: keep the prompt a question to answer, not a task plan."]
+        : []),
   ];
 }
 
-function buildExecutionContractInstructions(
-  family: PromptsmithFamily,
-  intent: PromptsmithTaskIntent
-): string[] {
-  return [
-    `Compile the draft into a concise ${describeFamily(family)} execution contract for a Pi coding-agent workflow.`,
-    "Produce the smallest strong contract that makes the task executable.",
-    "Make the objective, relevant context, explicit constraints, inspection surfaces, expected changes, verification, and deliverable expectations clear when they are useful.",
-    family === "claude"
-      ? "Prefer strong explicit structure. XML-like sections such as <task>, <context>, <constraints>, <verification>, and <deliverable> are allowed when they materially improve clarity."
-      : "Prefer compact natural sections or bullets. Avoid XML unless the draft already uses it or it clearly improves execution clarity.",
-    "Do not emit empty sections, generic filler, or speculative requirements.",
-    ...buildIntentGuidance(intent),
-  ];
+function describeMode(mode: PromptsmithEffectiveRewriteMode): string {
+  return mode === "execution-contract"
+    ? "Compile the draft into the smallest task contract that makes it executable for a coding agent: the goal, the context it needs, the constraints, what done means and how to check it, and what to report at the end. Include a part only when the draft supports it, and leave out empty sections."
+    : "Rewrite the draft into a clearer, stronger prompt. Keep it a request written in prose or light structure; do not turn it into a sectioned task contract unless the draft already reads that way.";
 }
 
-function buildIntentGuidance(intent: PromptsmithTaskIntent): string[] {
-  switch (intent) {
-    case "implement":
-      return [
-        "Shape the contract around a clear feature goal, scope boundaries, constraints, validation, and the expected output summary.",
-      ];
-    case "debug":
-      return [
-        "Bias toward inspecting before editing, reproducing or confirming the issue, fixing the root cause, adding or updating regression coverage when appropriate, and verifying the fix.",
-      ];
-    case "refactor":
-      return [
-        "Bias toward preserving behavior, improving structure, avoiding unnecessary API changes, removing duplication or dead code when appropriate, and running relevant checks.",
-      ];
-    case "review":
-      return [
-        "Bias toward inspecting the current implementation first, reporting findings before suggestions, ordering findings by severity or impact, and avoiding speculative redesign unless requested.",
-      ];
-    case "research":
-      return [
-        "Bias toward implementation-relevant facts, focused comparison or investigation, citing sources when web research is explicitly requested, and ending with a recommended path.",
-      ];
-    case "docs":
-      return [
-        "Bias toward updating the exact user-facing docs affected, aligning them with current runtime behavior, and keeping examples and commands accurate.",
-      ];
-    case "test-fix":
-      return [
-        "Bias toward reproducing the failing behavior, deciding whether the bug or the test is wrong, fixing the correct layer, keeping regression coverage close to the change, and rerunning relevant checks.",
-      ];
-    case "explain":
-      return [
-        "Keep it explanatory unless the user explicitly asks for structured operational deliverables.",
-      ];
-    case "general":
-      return ["Keep the contract helpful without pretending to know more than the draft provides."];
+function describeStrength(strength: PromptsmithRewriteStrength): string {
+  switch (strength) {
+    case "light":
+      return "Rewrite strength is light: fix ambiguity, missing scope and ordering, and keep the user's wording and length close to the draft. Do not add sections.";
+    case "balanced":
+      return "Rewrite strength is balanced: restructure where it helps and add the success criteria or verification the draft implies, keeping the prompt as short as the task allows.";
+    case "strong":
+      return "Rewrite strength is strong: rebuild the prompt for the target model, adding the goal, context, constraints, done criteria and output expectations the task needs, still without inventing facts.";
   }
 }
 
-function describeFamily(family: PromptsmithFamily): string {
-  return family === "claude" ? "Claude-style" : "GPT-style";
+function describeIntent(intent: PromptsmithTaskIntent): string {
+  switch (intent) {
+    case "implement":
+      return "This is implementation work: state the feature goal, its scope boundary, the constraints, how to verify it works, and the summary to report.";
+    case "debug":
+      return "This is debugging work: have the agent reproduce or confirm the problem before editing, fix the root cause rather than the symptom, add a regression test when practical, and verify the fix.";
+    case "refactor":
+      return "This is a refactor: behavior must not change. Have the agent keep public APIs unless asked, remove the duplication or dead code the draft targets, and run the checks that prove behavior held.";
+    case "review":
+      return "This is a review: the agent reads and reports without editing. Ask for findings first, ordered by severity, each with its location and a concrete failure scenario, and no redesign unless the user asked.";
+    case "research":
+      return "This is research: the agent gathers facts and reports without editing. Say which sources count, ask for citations when the web is used, what to do when evidence is missing, and to end with a recommendation.";
+    case "docs":
+      return "This is documentation work: name the docs to update, keep them matching current behavior, and keep examples and commands runnable.";
+    case "test-fix":
+      return "This is a failing test: have the agent reproduce the failure, decide whether the code or the test is wrong, fix that layer, and rerun the affected tests.";
+    case "explain":
+      return "The user wants an explanation: the agent reads and explains without editing, unless the draft also asks for changes.";
+    case "general":
+      return "The task type is unclear: keep the contract to what the draft states, without guessing at missing requirements.";
+  }
 }

@@ -22,7 +22,13 @@ import {
   isDefaultShortcutConfigured,
 } from "../shortcut-key.js";
 import { cloneSettings, type PromptsmithRuntimeState } from "../state.js";
-import { type ModelRef, type PromptsmithFamily, type PromptsmithSettings } from "../types.js";
+import { FAMILY_PROFILES } from "../strategies/families.js";
+import {
+  type ModelRef,
+  PROMPTSMITH_FAMILIES,
+  type PromptsmithFamily,
+  type PromptsmithSettings,
+} from "../types.js";
 import { parseEnhancementTimeoutSeconds } from "../validation.js";
 import { openSelectDialog, type SelectDialogItem } from "./select-dialog.js";
 import {
@@ -33,7 +39,7 @@ import {
   describeSelectedStrength,
   describeSelectedTargetFamilyMode,
   ENHANCER_MODEL_OPTIONS,
-  FAMILY_OPTIONS,
+  FAMILY_OPTION_LABELS,
   formatTimeoutSeconds,
   parseLabeledAutoSendBusyBehavior,
   parseLabeledEnhancerMode,
@@ -157,8 +163,10 @@ export async function runSettingsAction(
     case "fallbackFamily": {
       const family = await selectFamily(
         ctx,
-        "Choose the default style for models that do not match any routing rule"
+        "Choose the default style for models that do not match any routing rule",
+        ["gpt", "claude"]
       );
+      if (family === "gemini") return;
       if (family) {
         persistSettings(
           ctx,
@@ -215,56 +223,15 @@ export async function runSettingsAction(
       }
       return;
     }
-    case "gptEnhancerModel": {
-      const modelRef = await chooseModelRef(ctx, "Choose the model used for GPT-style rewrites", {
-        allowClear: true,
-      });
-      if (modelRef === null) {
-        persistSettings(
-          ctx,
-          runtime,
-          services,
-          (latest) => clearFamilyEnhancerModel(latest, "gpt"),
-          "GPT-style enhancer model cleared."
-        );
-      } else if (modelRef) {
-        persistSettings(
-          ctx,
-          runtime,
-          services,
-          (latest) => setFamilyEnhancerModel(latest, "gpt", modelRef),
-          (next) => describeFamilyModelChange("gpt", modelRef, next)
-        );
-      }
+    case "gptEnhancerModel":
+      await chooseFamilyEnhancerModel(options, "gpt");
       return;
-    }
-    case "claudeEnhancerModel": {
-      const modelRef = await chooseModelRef(
-        ctx,
-        "Choose the model used for Claude-style rewrites",
-        {
-          allowClear: true,
-        }
-      );
-      if (modelRef === null) {
-        persistSettings(
-          ctx,
-          runtime,
-          services,
-          (latest) => clearFamilyEnhancerModel(latest, "claude"),
-          "Claude-style enhancer model cleared."
-        );
-      } else if (modelRef) {
-        persistSettings(
-          ctx,
-          runtime,
-          services,
-          (latest) => setFamilyEnhancerModel(latest, "claude", modelRef),
-          (next) => describeFamilyModelChange("claude", modelRef, next)
-        );
-      }
+    case "claudeEnhancerModel":
+      await chooseFamilyEnhancerModel(options, "claude");
       return;
-    }
+    case "geminiEnhancerModel":
+      await chooseFamilyEnhancerModel(options, "gemini");
+      return;
     case "includeRecentConversation":
       persistSettings(
         ctx,
@@ -653,16 +620,15 @@ async function chooseModelRef(
 
 async function selectFamily(
   ctx: ExtensionContext,
-  title: string
+  title: string,
+  families: readonly PromptsmithFamily[] = PROMPTSMITH_FAMILIES
 ): Promise<PromptsmithFamily | undefined> {
-  const selection = await selectOption(ctx, title, FAMILY_OPTIONS);
-  if (selection?.startsWith("gpt")) {
-    return "gpt";
-  }
-  if (selection?.startsWith("claude")) {
-    return "claude";
-  }
-  return undefined;
+  const selection = await selectOption(
+    ctx,
+    title,
+    families.map((family) => ({ value: family, label: FAMILY_OPTION_LABELS[family] }))
+  );
+  return families.find((family) => family === selection);
 }
 
 async function selectOption(
@@ -698,27 +664,50 @@ function buildModelDescription(ctx: ExtensionContext, model: Model<Api>): string
   return tags.length > 0 ? tags.join(" · ") : undefined;
 }
 
-const FAMILY_STYLE_LABELS: Record<PromptsmithFamily, string> = {
-  gpt: "GPT-style",
-  claude: "Claude-style",
-};
+async function chooseFamilyEnhancerModel(
+  { ctx, runtime, services }: SettingsActionContext,
+  family: PromptsmithFamily
+): Promise<void> {
+  const style = `${FAMILY_PROFILES[family].label}-style`;
+  const modelRef = await chooseModelRef(ctx, `Choose the model used for ${style} rewrites`, {
+    allowClear: true,
+  });
+  if (modelRef === null) {
+    persistSettings(
+      ctx,
+      runtime,
+      services,
+      (latest) => clearFamilyEnhancerModel(latest, family),
+      `${style} enhancer model cleared.`
+    );
+  } else if (modelRef) {
+    persistSettings(
+      ctx,
+      runtime,
+      services,
+      (latest) => setFamilyEnhancerModel(latest, family, modelRef),
+      (next) => describeFamilyModelChange(family, modelRef, next)
+    );
+  }
+}
 
 function describeFamilyModelChange(
   family: PromptsmithFamily,
   modelRef: ModelRef,
   next: PromptsmithSettings
 ): string {
-  const otherFamily: PromptsmithFamily = family === "gpt" ? "claude" : "gpt";
-  const message = `${FAMILY_STYLE_LABELS[family]} enhancer model set to ${modelRef.provider}/${modelRef.id}.`;
-  if (next.familyEnhancerModels?.[otherFamily]) {
+  const message = `${FAMILY_PROFILES[family].label}-style enhancer model set to ${modelRef.provider}/${modelRef.id}.`;
+  // Family-linked mode needs GPT and Claude models; the Gemini one is optional.
+  const missing = (["gpt", "claude"] as const).find((other) => !next.familyEnhancerModels?.[other]);
+  if (!missing) {
     return message;
   }
 
   const hint =
     next.enhancerModelMode === "family-linked"
-      ? "family-linked mode needs both."
+      ? "family-linked mode needs GPT and Claude models."
       : "enhancer model choice then switches to family-linked.";
-  return `${message} Choose a ${FAMILY_STYLE_LABELS[otherFamily]} model too; ${hint}`;
+  return `${message} Choose a ${FAMILY_PROFILES[missing].label}-style model too; ${hint}`;
 }
 
 // The capture dialog's Backspace and the reset row both pick Alt+P, which pi keeps

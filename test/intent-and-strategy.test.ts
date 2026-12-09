@@ -7,9 +7,9 @@ import {
   detectTaskIntent,
   resolveEffectiveRewriteMode,
 } from "../src/intent.js";
-import { buildClaudeStrategyRequest } from "../src/strategies/claude.js";
-import { buildGptStrategyRequest } from "../src/strategies/gpt.js";
-import { type PromptsmithContextPayload } from "../src/types.js";
+import { FAMILY_PROFILES } from "../src/strategies/families.js";
+import { buildStrategyRequest } from "../src/strategies/shared.js";
+import { PROMPTSMITH_FAMILIES, type PromptsmithContextPayload } from "../src/types.js";
 import { buildStatusLine, buildStatusReport, refreshStatusLine } from "../src/ui/status.js";
 import {
   createAssistantEntry,
@@ -218,55 +218,47 @@ void test("buildPromptContext caps the safe input budget to the enhancer model u
   );
 });
 
-void test("gpt strategy request includes OpenAI prompt guidance", () => {
-  const request = buildGptStrategyRequest(
-    createPromptContext({ effectiveRewriteMode: "execution-contract", intent: "research" })
-  );
-  const text = `${request.systemPrompt}\n${extractUserText(request)}`;
+function requestText(overrides: Partial<PromptsmithContextPayload>): string {
+  const request = buildStrategyRequest(createPromptContext(overrides));
+  return `${request.systemPrompt}\n${extractUserText(request)}`;
+}
 
-  assert.match(text, /OpenAI prompt guidance/i);
-  assert.match(text, /outcome-first/i);
-  assert.match(text, /retrieval budget/i);
-  assert.match(text, /stop rules/i);
+void test("each target family gets its own vendor guidance and no other family's", () => {
+  for (const family of PROMPTSMITH_FAMILIES) {
+    const text = requestText({ targetFamily: family });
+    for (const other of PROMPTSMITH_FAMILIES) {
+      const rules = FAMILY_PROFILES[other].rules;
+      if (other === family) {
+        assert.ok(text.includes(FAMILY_PROFILES[other].source), family);
+        assert.ok(
+          rules.every((rule) => text.includes(rule)),
+          family
+        );
+      } else {
+        assert.ok(!rules.some((rule) => text.includes(rule)), `${family} has ${other} rules`);
+      }
+    }
+  }
 });
 
-void test("claude strategy request does not include OpenAI-specific guidance", () => {
-  const request = buildClaudeStrategyRequest(
-    createPromptContext({ effectiveRewriteMode: "execution-contract", intent: "research" })
+void test("rewrite settings reach the enhancer as instructions, not bare values", () => {
+  const light = requestText({ rewriteStrength: "light" });
+  const strong = requestText({ rewriteStrength: "strong" });
+  assert.match(light, /keep the user's wording and length close/i);
+  assert.doesNotMatch(strong, /keep the user's wording and length close/i);
+  assert.match(strong, /rebuild the prompt/i);
+
+  assert.match(
+    requestText({ preserveCodeBlocks: true }),
+    /code blocks and inline code byte for byte/i
   );
-  const text = `${request.systemPrompt}\n${extractUserText(request)}`;
+  assert.doesNotMatch(requestText({ preserveCodeBlocks: false }), /byte for byte/i);
 
-  assert.doesNotMatch(text, /OpenAI prompt guidance/i);
-  assert.doesNotMatch(text, /retrieval budget/i);
-});
-
-void test("gpt strategy request changes instructions between plain and execution-contract modes", () => {
-  const plainRequest = buildGptStrategyRequest(
-    createPromptContext({ effectiveRewriteMode: "plain", intent: "explain" })
-  );
-  const contractRequest = buildGptStrategyRequest(
-    createPromptContext({ effectiveRewriteMode: "execution-contract", intent: "debug" })
-  );
-
-  const plainText = extractUserText(plainRequest);
-  const contractText = extractUserText(contractRequest);
-
-  assert.match(plainText, /stronger GPT-style prompt/i);
-  assert.doesNotMatch(plainText, /execution contract/i);
-  assert.match(contractText, /concise GPT-style execution contract/i);
-  assert.match(contractText, /root cause/i);
-  assert.match(contractText, /<effective_rewrite_mode>\s*execution-contract/i);
-});
-
-void test("claude execution-contract strategy allows stronger explicit structure without bloating", () => {
-  const request = buildClaudeStrategyRequest(
-    createPromptContext({ effectiveRewriteMode: "execution-contract", intent: "implement" })
-  );
-
-  const text = extractUserText(request);
-  assert.match(text, /XML-like sections/i);
-  assert.match(text, /smallest strong contract/i);
-  assert.match(text, /clear feature goal/i);
+  const plain = requestText({ effectiveRewriteMode: "plain", intent: "debug" });
+  const contract = requestText({ effectiveRewriteMode: "execution-contract", intent: "debug" });
+  assert.doesNotMatch(plain, /root cause/i);
+  assert.match(contract, /smallest task contract/i);
+  assert.match(contract, /root cause/i);
 });
 
 void test("extractUserText finds the user message when system messages are prepended", () => {

@@ -28,8 +28,7 @@ import {
 } from "./parser.js";
 import { type DraftCommandSplit, splitDraftCommand } from "./slash-command.js";
 import { type PromptsmithRuntimeState } from "./state.js";
-import { buildClaudeStrategyRequest } from "./strategies/claude.js";
-import { buildGptStrategyRequest } from "./strategies/gpt.js";
+import { buildStrategyRequest } from "./strategies/shared.js";
 import {
   type EnhancementPreparation,
   type PromptsmithEnhancementAttempt,
@@ -234,10 +233,7 @@ async function prepareEnhancement(
     enhancerModel: enhancerModel.model,
     exec: (command, args) => services.exec(command, args, { cwd: ctx.cwd }),
   });
-  const request =
-    resolvedTargetFamily.family === "claude"
-      ? buildClaudeStrategyRequest(promptContext)
-      : buildGptStrategyRequest(promptContext);
+  const request = buildStrategyRequest(promptContext);
 
   return {
     resolvedTargetFamily,

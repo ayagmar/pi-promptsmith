@@ -1,5 +1,9 @@
 import { type Api, type Model } from "@earendil-works/pi-ai";
-import { type PromptsmithSettings, type ResolvedTargetFamily } from "./types.js";
+import {
+  type PromptsmithFamily,
+  type PromptsmithSettings,
+  type ResolvedTargetFamily,
+} from "./types.js";
 
 export function resolveTargetFamily(
   settings: PromptsmithSettings,
@@ -55,22 +59,44 @@ export function normalize(value: string): string {
   return value.trim().toLowerCase();
 }
 
+interface BuiltinRule {
+  family: PromptsmithFamily;
+  /** Shown as the matched rule in /promptsmith status. */
+  rule: string;
+  name: RegExp;
+  providers: readonly string[];
+}
+
+// Model names decide first: gateways, Bedrock, Vertex and Copilot serve several
+// vendors' models. Provider ids (pi's built-in providers) only catch the vendor's
+// own models whose names do not say it, such as "chat-latest" or Kimi Code's "k3".
+const BUILTIN_RULES: readonly BuiltinRule[] = [
+  {
+    family: "claude",
+    rule: "claude*|kimi*|anthropic|moonshotai|kimi-coding",
+    name: /^(?:claude|kimi)/,
+    providers: ["anthropic", "moonshotai", "moonshotai-cn", "kimi-coding"],
+  },
+  {
+    family: "gemini",
+    rule: "gemini*|gemma*|google",
+    name: /^(?:gemini|gemma)/,
+    providers: ["google", "google-vertex"],
+  },
+  {
+    family: "gpt",
+    rule: "gpt*|o<n>*|openai",
+    name: /^(?:gpt|o[1-9])/,
+    providers: ["openai", "openai-codex"],
+  },
+];
+
 function resolveBuiltinFamily(provider: string, id: string): ResolvedTargetFamily | undefined {
   const name = modelName(id);
-  if (provider === "openai" || name.startsWith("gpt") || /^o[1-9]/.test(name)) {
-    return { family: "gpt", source: "builtin", matchedRule: "openai/gpt*" };
-  }
-
-  if (
-    provider === "anthropic" ||
-    provider === "moonshot" ||
-    name.startsWith("claude") ||
-    name.startsWith("kimi")
-  ) {
-    return { family: "claude", source: "builtin", matchedRule: "anthropic|moonshot|claude*|kimi*" };
-  }
-
-  return undefined;
+  const match =
+    BUILTIN_RULES.find((rule) => rule.name.test(name)) ??
+    BUILTIN_RULES.find((rule) => rule.providers.includes(provider));
+  return match ? { family: match.family, source: "builtin", matchedRule: match.rule } : undefined;
 }
 
 // Gateways put the vendor in the id ("anthropic/claude-…" on OpenRouter and Vercel,
@@ -80,7 +106,7 @@ function resolveBuiltinFamily(provider: string, id: string): ResolvedTargetFamil
 function modelName(id: string): string {
   return id
     .slice(id.lastIndexOf("/") + 1)
-    .replace(/^(?:[a-z0-9-]+\.)*(?:anthropic|openai|moonshot(?:ai)?)\./, "");
+    .replace(/^(?:[a-z0-9-]+\.)*(?:anthropic|openai|google|moonshot(?:ai)?)\./, "");
 }
 
 function globToRegExp(pattern: string): RegExp {

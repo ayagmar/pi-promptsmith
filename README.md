@@ -57,10 +57,13 @@ Promptsmith looks at:
 - the selected model family / routing rules
 - optional context settings, if enabled
 
-Supported target families:
+Supported target families, each with rules taken from its vendor's current prompting guide:
 
-- `gpt`
-- `claude`
+- `gpt`: OpenAI's guidance for GPT-5.6 and GPT-6. Outcome first, success criteria, stop rules and decision rules instead of step lists, lean wording.
+- `claude`: Anthropic's best practices for Claude 5 models. Explicit scope (Claude follows instructions literally), XML tags around pasted logs and code with the request after them, constraints phrased as what to do, with their reason.
+- `gemini`: Google's prompt design strategies for Gemini 3 and 4. A direct goal sentence, constraints and output format first, long material next, the specific ask last, one structure style.
+
+For every family, the rewrite keeps your intent, paths, commands and quoted text, says whether the agent should report or make changes, names how to verify the work, and drops shouted rules (ALL CAPS, "CRITICAL"), which current models over-apply. The rewrite strength setting changes how much it restructures: `light` keeps your wording, `strong` rebuilds the prompt.
 
 ### Slash commands in the draft
 
@@ -195,14 +198,14 @@ Quick config:
 
 - `/promptsmith enable`
 - `/promptsmith disable`
-- `/promptsmith family auto|gpt|claude`
+- `/promptsmith family auto|gpt|claude|gemini`
 - `/promptsmith mode auto|plain|execution-contract`
 - `/promptsmith enhancer-model active`
 - `/promptsmith enhancer-model fixed <provider>/<id>`
-- `/promptsmith enhancer-model family-linked <gpt-provider>/<gpt-id> <claude-provider>/<claude-id>`
-- `/promptsmith map active <gpt|claude>`
-- `/promptsmith map set <provider>/<id> <gpt|claude>`
-- `/promptsmith map add <pattern> <gpt|claude>`
+- `/promptsmith enhancer-model family-linked <gpt-provider>/<gpt-id> <claude-provider>/<claude-id> [<gemini-provider>/<gemini-id>]`
+- `/promptsmith map active <gpt|claude|gemini>`
+- `/promptsmith map set <provider>/<id> <gpt|claude|gemini>`
+- `/promptsmith map add <pattern> <gpt|claude|gemini>`
 - `/promptsmith map remove <pattern>`
 - `/promptsmith conversation on|off`
 - `/promptsmith project-metadata on|off`
@@ -285,17 +288,20 @@ Target-family routing order:
 4. built-in defaults
 5. fallback family
 
-Built-in defaults include:
+Built-in defaults match the model name first, so gateways and clouds that serve several vendors (OpenRouter, Bedrock, Vertex, GitHub Copilot) route each model by what it is:
 
-- OpenAI GPT / o-series → `gpt`, also through gateways and Bedrock (`openai/gpt-5` on OpenRouter)
-- Anthropic Claude → `claude`, also through gateways and Bedrock (`anthropic/claude-*` on OpenRouter, `us.anthropic.claude-*` on Bedrock)
-- Moonshot / Kimi-style identifiers → `claude`
+- `gpt*` and o-series names → `gpt` (`openai/gpt-6.2-sol` on OpenRouter, `gpt-5.6-sol` on Codex)
+- `claude*` and `kimi*` names → `claude` (`anthropic/claude-*` on OpenRouter, `us.anthropic.claude-*` on Bedrock, `claude-*` on Vertex)
+- `gemini*` and `gemma*` names → `gemini`
+- otherwise the provider decides: `openai`, `openai-codex` → `gpt`; `anthropic`, `moonshotai`, `moonshotai-cn`, `kimi-coding` → `claude`; `google`, `google-vertex` → `gemini`
+
+The fallback family for unmatched models is `gpt` or `claude`.
 
 Enhancer model execution is configured separately:
 
 - `active`
 - `fixed`
-- `family-linked`
+- `family-linked`: one model per family. GPT and Claude models are required; the Gemini model is optional, and without it Gemini-style rewrites use the fallback family's model. Setups saved by 0.4, when Gemini models routed to the fallback family, keep working unchanged.
 
 ## Safety guarantees
 
