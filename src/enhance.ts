@@ -579,7 +579,9 @@ async function sendEnhancedPromptIfConfigured(
   try {
     services.sendUserMessage(submitted, {
       expandPromptTemplates,
-      ...(ctx.isIdle() ? {} : { deliverAs: settings.autoSendBusyBehavior }),
+      // pi reads deliverAs only when a run is active, including one that starts
+      // while pi prepares this prompt, so it is always passed.
+      deliverAs: settings.autoSendBusyBehavior,
     });
   } catch (error) {
     // Defensive: pi reports send failures asynchronously, but a synchronous throw
@@ -600,10 +602,11 @@ async function findAutoSendBlocker(ctx: ExtensionContext): Promise<string | unde
     return "no Pi model is selected to send it to.";
   }
 
-  // Busy without an agent run means compaction or a branch summary, during which
-  // pi rejects prompts instead of queueing them.
+  // Busy without an agent run is compaction, a branch summary, or a pause between
+  // runs. pi rejects prompts during the first two and the extension API cannot
+  // tell them apart, so the prompt is left for the user.
   if (!ctx.isIdle() && ctx.signal === undefined) {
-    return "pi is compacting the session; submit it when compaction finishes.";
+    return "pi is busy with work it may not queue a prompt behind, such as compaction; submit it when pi is ready.";
   }
 
   // While an agent run is active the prompt is queued before pi checks auth.

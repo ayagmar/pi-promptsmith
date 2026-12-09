@@ -470,8 +470,14 @@ void test("a leading skill or prompt-template command is kept and only its argum
   await enhance("/skill:review check the auth flow", true);
   await enhance("\n  /fixit the login page crashes", true);
   assert.deepEqual(harness.userMessages, [
-    { content: "/skill:review Enhanced prompt", options: { expandPromptTemplates: true } },
-    { content: "/fixit Enhanced prompt", options: { expandPromptTemplates: true } },
+    {
+      content: "/skill:review Enhanced prompt",
+      options: { expandPromptTemplates: true, deliverAs: "steer" },
+    },
+    {
+      content: "/fixit Enhanced prompt",
+      options: { expandPromptTemplates: true, deliverAs: "steer" },
+    },
   ]);
 });
 
@@ -596,7 +602,7 @@ void test("auto-send submits the enhanced prompt and clears the editor", async (
 
   assert.equal(ctx.uiState.editorText, "");
   assert.deepEqual(harness.userMessages, [
-    { content: "Enhanced prompt", options: { expandPromptTemplates: false } },
+    { content: "Enhanced prompt", options: { expandPromptTemplates: false, deliverAs: "steer" } },
   ]);
   assert.match(ctx.uiState.notifications.at(-1)?.message ?? "", /enhanced and submitted/i);
 });
@@ -625,7 +631,7 @@ void test("auto-send uses the reviewed prompt when preview mode is on", async ()
 
   assert.equal(ctx.uiState.editorText, "");
   assert.deepEqual(harness.userMessages, [
-    { content: "Reviewed prompt", options: { expandPromptTemplates: false } },
+    { content: "Reviewed prompt", options: { expandPromptTemplates: false, deliverAs: "steer" } },
   ]);
 });
 
@@ -703,7 +709,7 @@ void test("auto-send keeps the refined prompt while pi compacts, which rejects p
 
   assert.equal(ctx.uiState.editorText, "Enhanced prompt");
   assert.deepEqual(harness.userMessages, []);
-  assert.match(ctx.uiState.notifications.at(-1)?.message ?? "", /compacting/);
+  assert.match(ctx.uiState.notifications.at(-1)?.message ?? "", /such as compaction/);
 });
 
 void test("auto-send leaves an empty reviewed prompt in the editor", async () => {
@@ -810,7 +816,7 @@ void test("auto-send still submits when credentials only resolve at request time
 
   assert.equal(ctx.uiState.editorText, "");
   assert.deepEqual(harness.userMessages, [
-    { content: "Enhanced prompt", options: { expandPromptTemplates: false } },
+    { content: "Enhanced prompt", options: { expandPromptTemplates: false, deliverAs: "steer" } },
   ]);
 });
 
