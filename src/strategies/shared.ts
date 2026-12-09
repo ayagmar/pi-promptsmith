@@ -38,11 +38,11 @@ function buildSystemPrompt(profile: FamilyProfile, context: PromptsmithContextPa
     "- The user's intent and scope. The rewrite asks for the same work, not more or less.",
     "- Every concrete detail exactly as written: file paths, commands, identifiers, error text, URLs, numbers, quoted text and acceptance criteria.",
     context.preserveCodeBlocks
-      ? "- Code blocks and inline code byte for byte; the user turned on code preservation."
+      ? "- Code blocks and inline code byte for byte, including each fence and its language tag or lack of one; the user turned on code preservation."
       : "- The meaning of code blocks; you may trim or reformat them where that makes the prompt clearer.",
     "",
     "For every target model:",
-    "- Make the action level plain. If the user wants an explanation, review or plan, the prompt asks for a report and no edits. If the user wants a change, it asks the agent to make it and run the relevant checks.",
+    "- Make the action level plain. If the user wants an explanation, review or plan, the prompt asks for a report and no edits. If the user wants a change, it asks the agent to make the change rather than suggest it.",
     "- Write instructions as direct requests ('Change X so that Y'), not questions or suggestions, so the agent acts on them.",
     "- Keep absolute words (always, never, must, only) for real invariants and give each its scope. Write judgment calls as conditional rules, and drop capitals or 'CRITICAL' used for emphasis: current models over-apply shouted rules.",
     "- State each rule once, and remove contradictions and filler; contradictory rules make agents less reliable than missing ones.",

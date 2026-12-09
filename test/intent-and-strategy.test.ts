@@ -24,6 +24,15 @@ void test("intent classification detects implement-oriented drafts", () => {
     detectTaskIntent("Implement support for rewriteMode in src/commands.ts and run tests."),
     "implement"
   );
+  // Everyday code words count as a code surface, not only paths and file names.
+  for (const draft of [
+    "add a --dry-run flag to the deploy script",
+    "create a migration that adds an index to the users table schema",
+    "update the route handler to return 404 for unknown ids",
+  ]) {
+    assert.equal(detectTaskIntent(draft), "implement", draft);
+  }
+  assert.equal(detectTaskIntent("Create a blog post about our services."), "general");
 });
 
 void test("intent classification detects debug-oriented drafts", () => {

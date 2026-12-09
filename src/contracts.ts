@@ -10,7 +10,13 @@ export function buildRewriteInstructions(context: PromptsmithContextPayload): st
   return [
     describeMode(context.effectiveRewriteMode),
     describeStrength(context.rewriteStrength),
-    ...(context.effectiveRewriteMode === "execution-contract"
+    ...(context.preserveCodeBlocks && /```|`[^`\n]+`/.test(context.draft)
+      ? [
+          "Copy the draft's code blocks and inline code unchanged: same fence lines, same language tag or none, same content.",
+        ]
+      : []),
+    // Intent guidance adds checks and reports, which a light rewrite leaves out.
+    ...(context.effectiveRewriteMode === "execution-contract" && context.rewriteStrength !== "light"
       ? [describeIntent(context.intent)]
       : context.intent === "explain"
         ? ["The user wants an explanation: keep the prompt a question to answer, not a task plan."]
@@ -27,9 +33,9 @@ function describeMode(mode: PromptsmithEffectiveRewriteMode): string {
 function describeStrength(strength: PromptsmithRewriteStrength): string {
   switch (strength) {
     case "light":
-      return "Rewrite strength is light: fix ambiguity, missing scope and ordering, and keep the user's wording and length close to the draft. Do not add sections.";
+      return "Rewrite strength is light: fix ambiguity, missing scope and ordering, and keep the user's wording and length close to the draft. Add nothing the draft does not ask for: no sections, verification steps or reporting requirements, even in a task contract.";
     case "balanced":
-      return "Rewrite strength is balanced: restructure where it helps and add the success criteria or verification the draft implies, keeping the prompt as short as the task allows.";
+      return "Rewrite strength is balanced: restructure where it helps, and for changes add the success criteria and the checks to run that the task implies, keeping the prompt as short as the task allows.";
     case "strong":
       return "Rewrite strength is strong: rebuild the prompt for the target model, adding the goal, context, constraints, done criteria and output expectations the task needs, still without inventing facts.";
   }
