@@ -22,7 +22,7 @@ export interface MockPiHarness {
   events: Map<string, ((event: unknown, ctx: ExtensionContext) => unknown)[]>;
   userMessages: {
     content: string;
-    options: { deliverAs?: "steer" | "followUp" } | undefined;
+    options: { deliverAs?: "steer" | "followUp"; expandPromptTemplates?: boolean } | undefined;
   }[];
 }
 
@@ -140,7 +140,9 @@ export function createMockKeybindings(overrides?: MockKeybindingsConfig) {
 }
 
 export function createMockPi(
-  options: { otherCommands?: Pick<SlashCommandInfo, "name" | "source" | "description">[] } = {}
+  options: {
+    otherCommands?: (Pick<SlashCommandInfo, "name" | "source"> & Partial<SlashCommandInfo>)[];
+  } = {}
 ): MockPiHarness {
   const commands = new Map<
     string,
@@ -150,7 +152,7 @@ export function createMockPi(
   const events = new Map<string, ((event: unknown, ctx: ExtensionContext) => unknown)[]>();
   const userMessages: {
     content: string;
-    options: { deliverAs?: "steer" | "followUp" } | undefined;
+    options: { deliverAs?: "steer" | "followUp"; expandPromptTemplates?: boolean } | undefined;
   }[] = [];
 
   const pi = {
@@ -175,6 +177,7 @@ export function createMockPi(
       content: string,
       options?: {
         deliverAs?: "steer" | "followUp";
+        expandPromptTemplates?: boolean;
       }
     ) => {
       userMessages.push({ content, options });

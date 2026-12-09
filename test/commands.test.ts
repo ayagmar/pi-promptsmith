@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
-import { type ModelRegistry } from "@earendil-works/pi-coding-agent";
+import { type ModelRegistry, type SlashCommandInfo } from "@earendil-works/pi-coding-agent";
 import {
   getPromptsmithArgumentCompletions,
   handlePromptsmithCommand,
@@ -369,24 +372,36 @@ void test("literal paste-marker text is enhanced as written, without reading the
 });
 
 void test("a leading skill or prompt-template command is kept and only its arguments are enhanced", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "promptsmith-templates-"));
+  const template = (name: string, content: string) => {
+    const path = join(dir, `${name}.md`);
+    writeFileSync(path, content);
+    return {
+      name,
+      source: "prompt" as const,
+      sourceInfo: { path } as SlashCommandInfo["sourceInfo"],
+    };
+  };
   const harness = createMockPi({
     otherCommands: [
       { name: "skill:review", source: "skill", description: "Review code for bugs" },
-      { name: "fixit", source: "prompt" },
+      template("fixit", "Fix this: $ARGUMENTS"),
+      template("compare", "Compare $1 with $2"),
+      // pi runs an extension command before a template of the same name.
+      template("promptsmith", "$ARGUMENTS"),
     ],
   });
   harness.pi.registerCommand("promptsmith", { handler: () => Promise.resolve() });
 
-  for (const [draft, expected] of [
-    ["/skill:review check the auth flow", "/skill:review Enhanced prompt"],
-    ["/fixit\nthe login page crashes", "/fixit\nEnhanced prompt"],
-  ] as const) {
+  const enhance = async (draft: string, autoSend = false) => {
     const ctx = createCommandContext({ model: createModel(), editorText: draft });
-    let requestText = "";
+    const runtime = createRuntimeState();
+    runtime.replaceSettings({ ...runtime.getSettings(), autoSendEnhancedPrompt: autoSend });
+    let requestText: string | undefined;
     await handlePromptsmithCommand(
       "",
       ctx,
-      createRuntimeState(),
+      runtime,
       createServices(harness, (_model, context) => {
         const userMessage = context.messages[0];
         requestText =
@@ -396,40 +411,48 @@ void test("a leading skill or prompt-template command is kept and only its argum
         return Promise.resolve(createCompleteResponse("Enhanced prompt"));
       })
     );
+    const editorDraft = /<editor_draft>\n([\s\S]*?)\n<\/editor_draft>/.exec(requestText ?? "")?.[1];
+    return { ctx, requestText, editorDraft };
+  };
 
-    assert.equal(ctx.uiState.editorText, expected);
-    const editorDraft = /<editor_draft>\n([\s\S]*?)\n<\/editor_draft>/.exec(requestText)?.[1];
-    assert.equal(editorDraft, draft.slice(draft.search(/\s/) + 1));
-    assert.match(requestText, /<slash_command>/);
+  for (const [draft, expected, args] of [
+    ["/skill:review check the auth flow", "/skill:review Enhanced prompt", "check the auth flow"],
+    ["/fixit\nthe login page crashes", "/fixit\nEnhanced prompt", "the login page crashes"],
+    // pi trims the submitted text, so leading whitespace still invokes the command.
+    ["  /skill:review check it", "  /skill:review Enhanced prompt", "check it"],
+  ] as const) {
+    const { ctx, requestText, editorDraft } = await enhance(draft);
+    assert.equal(ctx.uiState.editorText, expected, draft);
+    assert.equal(editorDraft, args, draft);
+    assert.match(requestText ?? "", /<slash_command>/);
   }
 
-  // Extension commands parse their arguments in code, and a bare command has nothing to enhance.
-  for (const draft of ["/promptsmith mode plain", "/skill:review   "]) {
-    const ctx = createCommandContext({ model: createModel(), editorText: draft });
-    let called = false;
-    await handlePromptsmithCommand(
-      "",
-      ctx,
-      createRuntimeState(),
-      createServices(harness, () => {
-        called = true;
-        return Promise.resolve(createCompleteResponse("Enhanced prompt"));
-      })
-    );
-    assert.equal(called, false);
+  // Extension commands parse their arguments in code, positional templates read them by
+  // position, and a bare command has nothing to enhance.
+  for (const draft of [
+    "/promptsmith mode plain",
+    "\n/promptsmith timeout 30",
+    "/compare src/old.ts src/new.ts",
+    "/skill:review   ",
+  ]) {
+    const { ctx, requestText } = await enhance(draft);
+    assert.equal(requestText, undefined, draft);
     assert.equal(ctx.uiState.editorText, draft);
-    assert.match(ctx.uiState.notifications.at(-1)?.message ?? "", /\/(promptsmith|skill:review)/);
+    assert.match(
+      ctx.uiState.notifications.at(-1)?.message ?? "",
+      /\/(promptsmith|compare|skill:review)/
+    );
   }
 
   // A path is not a command.
-  const ctx = createCommandContext({ model: createModel(), editorText: "/tmp fills up, fix it" });
-  await handlePromptsmithCommand(
-    "",
-    ctx,
-    createRuntimeState(),
-    createServices(harness, () => Promise.resolve(createCompleteResponse("Enhanced prompt")))
-  );
-  assert.equal(ctx.uiState.editorText, "Enhanced prompt");
+  assert.equal((await enhance("/tmp fills up, fix it")).ctx.uiState.editorText, "Enhanced prompt");
+
+  // Auto-send asks pi to expand the kept command; extension-sent text is not expanded by default.
+  harness.userMessages.length = 0;
+  await enhance("/skill:review check the auth flow", true);
+  assert.deepEqual(harness.userMessages, [
+    { content: "/skill:review Enhanced prompt", options: { expandPromptTemplates: true } },
+  ]);
 });
 
 void test("settings ui shows clearer labels and the footer status toggle", async () => {
@@ -552,7 +575,9 @@ void test("auto-send submits the enhanced prompt and clears the editor", async (
   );
 
   assert.equal(ctx.uiState.editorText, "");
-  assert.deepEqual(harness.userMessages, [{ content: "Enhanced prompt", options: undefined }]);
+  assert.deepEqual(harness.userMessages, [
+    { content: "Enhanced prompt", options: { expandPromptTemplates: false } },
+  ]);
   assert.match(ctx.uiState.notifications.at(-1)?.message ?? "", /enhanced and submitted/i);
 });
 
@@ -579,7 +604,9 @@ void test("auto-send uses the reviewed prompt when preview mode is on", async ()
   );
 
   assert.equal(ctx.uiState.editorText, "");
-  assert.deepEqual(harness.userMessages, [{ content: "Reviewed prompt", options: undefined }]);
+  assert.deepEqual(harness.userMessages, [
+    { content: "Reviewed prompt", options: { expandPromptTemplates: false } },
+  ]);
 });
 
 void test("auto-send uses follow-up delivery when configured and Pi is busy", async () => {
@@ -606,7 +633,10 @@ void test("auto-send uses follow-up delivery when configured and Pi is busy", as
 
   assert.equal(ctx.uiState.editorText, "");
   assert.deepEqual(harness.userMessages, [
-    { content: "Enhanced prompt", options: { deliverAs: "followUp" } },
+    {
+      content: "Enhanced prompt",
+      options: { expandPromptTemplates: false, deliverAs: "followUp" },
+    },
   ]);
 });
 
@@ -713,7 +743,9 @@ void test("auto-send still submits when credentials only resolve at request time
   );
 
   assert.equal(ctx.uiState.editorText, "");
-  assert.deepEqual(harness.userMessages, [{ content: "Enhanced prompt", options: undefined }]);
+  assert.deepEqual(harness.userMessages, [
+    { content: "Enhanced prompt", options: { expandPromptTemplates: false } },
+  ]);
 });
 
 void test("cancelled enhancement leaves the editor unchanged", async () => {
@@ -864,8 +896,8 @@ void test("tool-call responses are retried once and report their stop reason", a
         content: [
           {
             type: "thinking" as const,
-            thinking:
-              "I should read the repo first. <promptsmith-enhanced-prompt>x</promptsmith-enhanced-prompt>",
+            // A well-formed block in reasoning is not an answer while a tool call is pending.
+            thinking: "<promptsmith-enhanced-prompt>First candidate</promptsmith-enhanced-prompt>",
           },
           {
             type: "toolCall" as const,

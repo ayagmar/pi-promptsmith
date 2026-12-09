@@ -96,10 +96,8 @@ export async function enhanceEditorDraft(
   const draft = ctx.ui.getEditorText();
   requireNonEmptyDraft(draft);
   const split = splitDraftCommand(draft, services.getCommands());
-  if (split.kind === "extension-command") {
-    throw new Error(
-      `Promptsmith does not rewrite /${split.name}: its arguments go to an extension command, not to the model.`
-    );
+  if (split.kind === "refused") {
+    throw new Error(`Promptsmith does not rewrite /${split.name}: ${split.reason}.`);
   }
   if (split.kind === "command-arguments" && !split.body.trim()) {
     throw new Error(`Add the request after /${split.command.name} for Promptsmith to enhance.`);
@@ -496,7 +494,7 @@ async function sendEnhancedPromptIfConfigured(
   ctx: ExtensionContext,
   settings: PromptsmithSettings,
   finalText: string,
-  services: Pick<EnhancementServices, "sendUserMessage">
+  services: Pick<EnhancementServices, "sendUserMessage" | "getCommands">
 ): Promise<{ sent: boolean; error?: string }> {
   if (!settings.autoSendEnhancedPrompt) {
     return { sent: false };
@@ -520,12 +518,16 @@ async function sendEnhancedPromptIfConfigured(
     };
   }
 
+  // Extension-sent messages skip command expansion unless asked, which would hand the
+  // model a literal "/skill:name". Expansion also runs extension commands, so it is
+  // only enabled when the final (possibly edited) text leads with a skill or template.
+  const expandPromptTemplates =
+    splitDraftCommand(finalText, services.getCommands()).kind === "command-arguments";
   try {
-    if (ctx.isIdle()) {
-      services.sendUserMessage(finalText);
-    } else {
-      services.sendUserMessage(finalText, { deliverAs: settings.autoSendBusyBehavior });
-    }
+    services.sendUserMessage(finalText, {
+      expandPromptTemplates,
+      ...(ctx.isIdle() ? {} : { deliverAs: settings.autoSendBusyBehavior }),
+    });
   } catch (error) {
     // Defensive: pi reports send failures asynchronously, but a synchronous throw
     // must still leave the refined prompt in the editor.
@@ -646,7 +648,9 @@ function parseEnhancedResponse(response: AssistantMessage): string {
   try {
     return parseEnhancedPrompt(text);
   } catch (error) {
-    const thinking = text ? "" : extractThinkingResponse(response);
+    // A reply cut off (length) or waiting on a tool (toolUse) may hold a draft answer.
+    const thinking =
+      text || response.stopReason !== "stop" ? "" : extractThinkingResponse(response);
     if (!thinking || !isInvalidModelOutputError(error)) {
       throw error;
     }

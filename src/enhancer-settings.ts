@@ -49,7 +49,8 @@ export function setFamilyEnhancerModel(
     ...(settings.familyEnhancerModels ?? {}),
     [family]: modelRef,
   };
-  if (!familyEnhancerModels.gpt || !familyEnhancerModels.claude) {
+  // The optional Gemini pick never completes the required pair, so it keeps the mode.
+  if (family === "gemini" || !familyEnhancerModels.gpt || !familyEnhancerModels.claude) {
     return { ...settings, familyEnhancerModels };
   }
 

@@ -101,6 +101,7 @@ void test("built-in routing recognizes gateway and Bedrock model ids", () => {
     ["github-copilot", "gemini-3.1-pro-preview", "gemini"],
     ["github-copilot", "claude-sonnet-5-5", "claude"],
     ["kimi-coding", "k3.1-pro", "claude"],
+    ["moonshot", "chat-latest", "claude"],
     ["moonshotai-cn", "kimi-k3", "claude"],
     ["openai-codex", "gpt-6.2-sol", "gpt"],
     ["openai", "chat-latest", "gpt"],
@@ -264,6 +265,19 @@ void test("a family-linked setup saved before Gemini routing keeps working for G
   assert.ok(withGemini);
   assert.equal(resolveEnhancerModel(withGemini, "gemini", gemini, ctx.modelRegistry).model, gemini);
   assert.equal(withGemini.enhancerModelMode, "family-linked");
+
+  // The optional Gemini pick does not switch a fixed setup to family-linked.
+  const fixed = setFamilyEnhancerModel(
+    {
+      ...saved,
+      enhancerModelMode: "fixed",
+      fixedEnhancerModel: { provider: "openai", id: "gpt-6-luna" },
+    },
+    "gemini",
+    { provider: "google", id: "gemini-3.5-flash" }
+  );
+  assert.equal(fixed.enhancerModelMode, "fixed");
+  assert.deepEqual(fixed.fixedEnhancerModel, { provider: "openai", id: "gpt-6-luna" });
 });
 
 void test("setFamilyEnhancerModel keeps a single pick until both families are set", () => {

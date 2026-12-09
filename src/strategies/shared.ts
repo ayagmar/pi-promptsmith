@@ -18,7 +18,11 @@ export function buildStrategyRequest(context: PromptsmithContextPayload): Contex
             "target_model_guidance",
             [
               `Apply ${profile.source} to the rewrite:`,
-              ...profile.rules.map((rule) => `- ${rule}`),
+              ...[
+                ...profile.style,
+                // Light rewrites add no checks, reports or stop rules.
+                ...(context.rewriteStrength === "light" ? [] : profile.additions),
+              ].map((rule) => `- ${rule}`),
             ].join("\n")
           ),
           buildContextSections(context),
@@ -43,7 +47,7 @@ function buildSystemPrompt(profile: FamilyProfile, context: PromptsmithContextPa
     "",
     "For every target model:",
     "- Make the action level plain. If the user wants an explanation, review or plan, the prompt asks for a report and no edits. If the user wants a change, it asks the agent to make the change rather than suggest it.",
-    "- Write instructions as direct requests ('Change X so that Y'), not questions or suggestions, so the agent acts on them.",
+    "- When the user wants work done, write direct requests ('Change X so that Y'), not questions or suggestions, so the agent acts on them. A question the user wants answered stays a question.",
     "- Keep absolute words (always, never, must, only) for real invariants and give each its scope. Write judgment calls as conditional rules, and drop capitals or 'CRITICAL' used for emphasis: current models over-apply shouted rules.",
     "- State each rule once, and remove contradictions and filler; contradictory rules make agents less reliable than missing ones.",
     "",

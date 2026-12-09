@@ -236,7 +236,7 @@ void test("each target family gets its own vendor guidance and no other family's
   for (const family of PROMPTSMITH_FAMILIES) {
     const text = requestText({ targetFamily: family });
     for (const other of PROMPTSMITH_FAMILIES) {
-      const rules = FAMILY_PROFILES[other].rules;
+      const rules = [...FAMILY_PROFILES[other].style, ...FAMILY_PROFILES[other].additions];
       if (other === family) {
         assert.ok(text.includes(FAMILY_PROFILES[other].source), family);
         assert.ok(
@@ -256,6 +256,14 @@ void test("rewrite settings reach the enhancer as instructions, not bare values"
   assert.match(light, /keep the user's wording and length close/i);
   assert.doesNotMatch(strong, /keep the user's wording and length close/i);
   assert.match(strong, /rebuild the prompt/i);
+  for (const family of PROMPTSMITH_FAMILIES) {
+    const additions = FAMILY_PROFILES[family].additions;
+    assert.ok(
+      !additions.some((rule) =>
+        requestText({ targetFamily: family, rewriteStrength: "light" }).includes(rule)
+      )
+    );
+  }
 
   assert.match(
     requestText({ preserveCodeBlocks: true }),

@@ -69,7 +69,7 @@ For every family, the rewrite keeps your intent, paths, commands and quoted text
 
 When the draft starts with a skill or prompt template, such as `/skill:review check the auth flow`, Promptsmith keeps `/skill:review` as written and rewrites only the text after it. The enhancer is told which command the text belongs to, so it does not repeat what the skill already says.
 
-Promptsmith does not rewrite drafts that start with an extension command (for example `/promptsmith mode plain`), because code reads those arguments, not a model. Anything else that starts with `/`, such as a path, is rewritten as ordinary text.
+Promptsmith does not rewrite drafts that start with an extension command (for example `/promptsmith mode plain`), because code reads those arguments, not a model. It also leaves prompt templates alone when they read arguments by position (`$1`, `${@:2}`), since a rewrite would shift them. Anything else that starts with `/`, such as a path, is rewritten as ordinary text. With auto-send on, the kept command is sent so that pi expands it, as if you had submitted it yourself.
 
 ## Rewrite modes
 
@@ -296,6 +296,8 @@ Built-in defaults match the model name first, so gateways and clouds that serve 
 - otherwise the provider decides: `openai`, `openai-codex` → `gpt`; `anthropic`, `moonshotai`, `moonshotai-cn`, `kimi-coding` → `claude`; `google`, `google-vertex` → `gemini`
 
 The fallback family for unmatched models is `gpt` or `claude`.
+
+Going back to Promptsmith 0.4 after choosing Gemini settings: 0.4 ignores a `gemini` target family, Gemini routing overrides and the Gemini enhancer model, and drops them from the settings file the next time it saves a change.
 
 Enhancer model execution is configured separately:
 

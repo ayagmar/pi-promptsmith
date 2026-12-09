@@ -75,7 +75,7 @@ const BUILTIN_RULES: readonly BuiltinRule[] = [
     family: "claude",
     rule: "claude*|kimi*|anthropic|moonshotai|kimi-coding",
     name: /^(?:claude|kimi)/,
-    providers: ["anthropic", "moonshotai", "moonshotai-cn", "kimi-coding"],
+    providers: ["anthropic", "moonshot", "moonshotai", "moonshotai-cn", "kimi-coding"],
   },
   {
     family: "gemini",
