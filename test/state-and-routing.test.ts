@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import test from "node:test";
 import { DEFAULT_SETTINGS } from "../src/constants.js";
 import { setFamilyEnhancerModel } from "../src/enhancer-settings.js";
@@ -22,9 +22,14 @@ import {
   upsertExactModelOverride,
   upsertFamilyOverride,
 } from "../src/overrides.js";
-import { getGlobalSettingsPath, PromptsmithRuntimeState, sanitizeSettings } from "../src/state.js";
+import { resolveSettingsPaths, sanitizeSettings } from "../src/state.js";
 import { detectRuntimeSupport } from "../src/validation.js";
-import { createCommandContext, createModel, createRuntimeState } from "./helpers.js";
+import {
+  createCommandContext,
+  createModel,
+  createRuntimeAt,
+  createRuntimeState,
+} from "./helpers.js";
 
 void test("target family resolution honors exact overrides and pattern overrides", () => {
   const settings = {
@@ -88,6 +93,27 @@ void test("built-in routing recognizes gateway and Bedrock model ids", () => {
       createModel({ provider: "openrouter", id })
     );
     assert.deepEqual([id, resolved.family, resolved.source], [id, "gpt", "builtin"]);
+  }
+
+  // Model names win over the provider, since gateways and clouds serve several vendors;
+  // the provider only decides for a vendor's own models whose names do not say it.
+  for (const [provider, id, family] of [
+    ["google", "gemini-4-carbon", "gemini"],
+    ["google-vertex", "gemini-3.1-pro-preview", "gemini"],
+    ["openrouter", "google/gemini-3.5-flash", "gemini"],
+    ["google", "gemma-4-31b-it", "gemini"],
+    ["google-vertex", "claude-opus-5-5", "claude"],
+    ["github-copilot", "gemini-3.1-pro-preview", "gemini"],
+    ["github-copilot", "claude-sonnet-5-5", "claude"],
+    ["kimi-coding", "k3.1-pro", "claude"],
+    ["moonshot", "chat-latest", "claude"],
+    ["moonshotai-cn", "kimi-k3", "claude"],
+    ["openai-codex", "gpt-6.2-sol", "gpt"],
+    ["openai", "chat-latest", "gpt"],
+    ["azure", "gpt-6-astra", "gpt"],
+  ] as const) {
+    const resolved = resolveTargetFamily(settings, createModel({ provider, id }));
+    assert.deepEqual([provider, id, resolved.family], [provider, id, family]);
   }
 
   const unknown = resolveTargetFamily(
@@ -208,6 +234,57 @@ void test("resolveEnhancerModel validates the enhancer configuration", () => {
   );
 });
 
+void test("a family-linked setup saved before Gemini routing keeps working for Gemini models", () => {
+  const gpt = createModel({ provider: "openai", id: "gpt-6-luna" });
+  const claude = createModel({ provider: "anthropic", id: "claude-haiku-5-5" });
+  const gemini = createModel({ provider: "google", id: "gemini-3.5-flash" });
+  const ctx = createCommandContext({ model: gemini, allModels: [gpt, claude, gemini] });
+
+  // As saved by 0.4: no gemini entry, and Gemini models used to route to the fallback family.
+  const saved = sanitizeSettings(
+    JSON.parse(
+      JSON.stringify({
+        version: 1,
+        enhancerModelMode: "family-linked",
+        fallbackFamily: "claude",
+        familyEnhancerModels: {
+          gpt: { provider: "openai", id: "gpt-6-luna" },
+          claude: { provider: "anthropic", id: "claude-haiku-5-5" },
+        },
+      })
+    )
+  );
+  assert.ok(saved);
+  const family = resolveTargetFamily(saved, gemini).family;
+  assert.equal(family, "gemini");
+  assert.equal(resolveEnhancerModel(saved, family, gemini, ctx.modelRegistry).model, claude);
+
+  // A Gemini model, once chosen, is saved and used.
+  const withGemini = sanitizeSettings(
+    JSON.parse(
+      JSON.stringify(
+        setFamilyEnhancerModel(saved, "gemini", { provider: "google", id: "gemini-3.5-flash" })
+      )
+    )
+  );
+  assert.ok(withGemini);
+  assert.equal(resolveEnhancerModel(withGemini, "gemini", gemini, ctx.modelRegistry).model, gemini);
+  assert.equal(withGemini.enhancerModelMode, "family-linked");
+
+  // The optional Gemini pick does not switch a fixed setup to family-linked.
+  const fixed = setFamilyEnhancerModel(
+    {
+      ...saved,
+      enhancerModelMode: "fixed",
+      fixedEnhancerModel: { provider: "openai", id: "gpt-6-luna" },
+    },
+    "gemini",
+    { provider: "google", id: "gemini-3.5-flash" }
+  );
+  assert.equal(fixed.enhancerModelMode, "fixed");
+  assert.deepEqual(fixed.fixedEnhancerModel, { provider: "openai", id: "gpt-6-luna" });
+});
+
 void test("setFamilyEnhancerModel keeps a single pick until both families are set", () => {
   const runtime = createRuntimeState();
   const fixedModel = { provider: "openai", id: "gpt-5-mini" };
@@ -253,7 +330,7 @@ void test("setFamilyEnhancerModel keeps a single pick until both families are se
 void test("settings persist across sessions globally", () => {
   const storageDir = mkdtempSync(join(tmpdir(), "promptsmith-state-"));
   const settingsPath = join(storageDir, "promptsmith-settings.json");
-  const runtime = new PromptsmithRuntimeState(settingsPath);
+  const runtime = createRuntimeAt(settingsPath);
 
   runtime.persistSettings({
     ...runtime.getSettings(),
@@ -266,7 +343,7 @@ void test("settings persist across sessions globally", () => {
     enhancementTimeoutMs: 12_000,
   });
 
-  const restoredRuntime = new PromptsmithRuntimeState(settingsPath);
+  const restoredRuntime = createRuntimeAt(settingsPath);
   restoredRuntime.restoreSettings();
 
   assert.equal(restoredRuntime.getSettings().enabled, false);
@@ -282,7 +359,7 @@ void test("failed global settings writes do not claim success or corrupt runtime
   const tempDir = mkdtempSync(join(tmpdir(), "promptsmith-state-"));
   const filePath = join(tempDir, "not-a-directory");
   writeFileSync(filePath, "x", "utf8");
-  const runtime = new PromptsmithRuntimeState(join(filePath, "promptsmith-settings.json"));
+  const runtime = createRuntimeAt(join(filePath, "promptsmith-settings.json"));
   const previousSettings = runtime.getSettings();
 
   assert.throws(() => {
@@ -299,7 +376,7 @@ void test("failed global settings writes do not claim success or corrupt runtime
 void test("settings writes leave no temp file behind, even when the rename fails", () => {
   const storageDir = mkdtempSync(join(tmpdir(), "promptsmith-state-"));
   const settingsPath = join(storageDir, "promptsmith-settings.json");
-  const runtime = new PromptsmithRuntimeState(settingsPath);
+  const runtime = createRuntimeAt(settingsPath);
 
   runtime.persistSettings({ ...runtime.getSettings(), enabled: false });
   assert.deepEqual(readdirSync(storageDir), ["promptsmith-settings.json"]);
@@ -308,7 +385,7 @@ void test("settings writes leave no temp file behind, even when the rename fails
   const blockedPath = join(storageDir, "blocked");
   mkdirSync(join(blockedPath, "child"), { recursive: true });
   assert.throws(() => {
-    new PromptsmithRuntimeState(blockedPath).persistSettings(runtime.getSettings());
+    createRuntimeAt(blockedPath).persistSettings(runtime.getSettings());
   });
   assert.deepEqual(readdirSync(storageDir).sort(), ["blocked", "promptsmith-settings.json"]);
 });
@@ -323,7 +400,7 @@ void test("settings writes keep a symlinked settings file linked", {
   const settingsPath = join(agentDir, "promptsmith-settings.json");
   symlinkSync(realPath, settingsPath);
 
-  const runtime = new PromptsmithRuntimeState(settingsPath);
+  const runtime = createRuntimeAt(settingsPath);
   runtime.persistSettings({ ...runtime.getSettings(), rewriteMode: "plain" });
 
   assert.equal(lstatSync(settingsPath).isSymbolicLink(), true);
@@ -334,7 +411,7 @@ void test("settings writes keep a symlinked settings file linked", {
 void test("restoring an unreadable settings file warns and leaves the file alone", () => {
   const storageDir = mkdtempSync(join(tmpdir(), "promptsmith-state-"));
   const settingsPath = join(storageDir, "promptsmith-settings.json");
-  const runtime = new PromptsmithRuntimeState(settingsPath);
+  const runtime = createRuntimeAt(settingsPath);
 
   assert.equal(runtime.restoreSettings(), undefined);
 
@@ -438,8 +515,9 @@ void test("replacing settings clears stale draft analysis", () => {
   assert.equal(runtime.getLastDraftResolution(), undefined);
 });
 
-void test("runtime restore clears transient undo state", () => {
+void test("runtime restore clears transient state but not a run in flight", () => {
   const runtime = createRuntimeState();
+  assert.equal(runtime.tryStartEnhancement(), true);
   runtime.undo.store("draft");
   runtime.rememberDraftResolution({
     intent: "implement",
@@ -448,8 +526,7 @@ void test("runtime restore clears transient undo state", () => {
   runtime.rememberEnhancementAttempt({
     outcome: "failed",
     enhancerModel: { provider: "openai", id: "gpt-5" },
-    retryUsed: true,
-    recoveredAfterRetry: false,
+    retry: "retried",
     detail: "primary: missing sentinel block; retry: unexpected text outside the sentinel block",
   });
 
@@ -458,62 +535,43 @@ void test("runtime restore clears transient undo state", () => {
   assert.equal(runtime.undo.hasUndo(), false);
   assert.equal(runtime.getLastDraftResolution(), undefined);
   assert.equal(runtime.getLastEnhancementAttempt(), undefined);
+  // A tree navigation while a run is in flight must not let a second run start.
+  assert.equal(runtime.tryStartEnhancement(), false);
+  runtime.finishEnhancement();
+  assert.equal(runtime.tryStartEnhancement(), true);
 });
 
-void test("global settings live in the pi agent dir, honoring PI_CODING_AGENT_DIR", () => {
-  const agentDir = mkdtempSync(join(tmpdir(), "promptsmith-agent-dir-"));
-  const previous = process.env.PI_CODING_AGENT_DIR;
-  process.env.PI_CODING_AGENT_DIR = agentDir;
-
-  try {
-    const settingsPath = join(agentDir, "promptsmith-settings.json");
-    assert.equal(getGlobalSettingsPath(), settingsPath);
-
-    const runtime = new PromptsmithRuntimeState();
-    runtime.persistSettings({ ...runtime.getSettings(), rewriteMode: "plain" });
-    assert.equal(existsSync(settingsPath), true);
-  } finally {
-    if (previous === undefined) {
-      delete process.env.PI_CODING_AGENT_DIR;
-    } else {
-      process.env.PI_CODING_AGENT_DIR = previous;
-    }
-  }
+void test("settings live in pi's agent dir; the 0.4 location is read only when it differs", () => {
+  assert.deepEqual(resolveSettingsPaths("/agent", "/home/u"), {
+    settingsPath: join("/agent", "promptsmith-settings.json"),
+    legacySettingsPath: join("/home/u", ".pi", "agent", "promptsmith-settings.json"),
+  });
+  assert.deepEqual(resolveSettingsPaths(join("/home/u", ".pi", "agent"), "/home/u"), {
+    settingsPath: join("/home/u", ".pi", "agent", "promptsmith-settings.json"),
+  });
 });
 
-void test("settings saved in ~/.pi/agent are still read when PI_CODING_AGENT_DIR moves them", () => {
+void test("settings saved in the 0.4 location are read until the next save moves them", () => {
   const agentDir = mkdtempSync(join(tmpdir(), "promptsmith-agent-dir-"));
-  const home = mkdtempSync(join(tmpdir(), "promptsmith-home-"));
-  const legacyPath = join(home, ".pi", "agent", "promptsmith-settings.json");
-  mkdirSync(dirname(legacyPath), { recursive: true });
+  const legacyPath = join(
+    mkdtempSync(join(tmpdir(), "promptsmith-legacy-")),
+    "promptsmith-settings.json"
+  );
   writeFileSync(legacyPath, JSON.stringify({ ...DEFAULT_SETTINGS, rewriteMode: "plain" }), "utf8");
-  const previous = { agentDir: process.env.PI_CODING_AGENT_DIR, home: process.env.HOME };
-  process.env.PI_CODING_AGENT_DIR = agentDir;
-  process.env.HOME = home;
+  const settingsPath = join(agentDir, "promptsmith-settings.json");
 
-  try {
-    const runtime = new PromptsmithRuntimeState();
-    const warning = runtime.restoreSettings();
-    assert.equal(runtime.getSettings().rewriteMode, "plain");
-    assert.match(warning ?? "", /loaded its settings from the old location/);
-    assert.ok(warning?.includes(legacyPath));
+  const runtime = createRuntimeAt(settingsPath, { legacySettingsPath: legacyPath });
+  const warning = runtime.restoreSettings();
+  assert.equal(runtime.getSettings().rewriteMode, "plain");
+  assert.match(warning ?? "", /loaded its settings from the old location/);
+  assert.ok(warning?.includes(legacyPath));
 
-    // Saving moves them to the new location and leaves the old file alone.
-    runtime.persistSettings(runtime.getSettings());
-    const newPath = join(agentDir, "promptsmith-settings.json");
-    assert.equal(existsSync(newPath), true);
-    assert.equal(existsSync(legacyPath), true);
-    assert.equal(new PromptsmithRuntimeState().restoreSettings(), undefined);
-  } finally {
-    for (const [name, value] of [
-      ["PI_CODING_AGENT_DIR", previous.agentDir],
-      ["HOME", previous.home],
-    ] as const) {
-      if (value === undefined) {
-        delete process.env[name];
-      } else {
-        process.env[name] = value;
-      }
-    }
-  }
+  // Saving moves them to the new location and leaves the old file alone.
+  runtime.persistSettings(runtime.getSettings());
+  assert.equal(existsSync(settingsPath), true);
+  assert.equal(existsSync(legacyPath), true);
+  assert.equal(
+    createRuntimeAt(settingsPath, { legacySettingsPath: legacyPath }).restoreSettings(),
+    undefined
+  );
 });

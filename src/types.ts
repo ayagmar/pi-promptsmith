@@ -1,7 +1,14 @@
 import { type Api, type Context, type Model } from "@earendil-works/pi-ai";
 import { type ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-export type PromptsmithFamily = "gpt" | "claude";
+export const PROMPTSMITH_FAMILIES = ["gpt", "claude", "gemini"] as const;
+export type PromptsmithFamily = (typeof PROMPTSMITH_FAMILIES)[number];
+/** Families an unrouted model can default to. Gemini models are recognized by name. */
+export type PromptsmithFallbackFamily = Exclude<PromptsmithFamily, "gemini">;
+
+export function isPromptsmithFamily(value: unknown): value is PromptsmithFamily {
+  return PROMPTSMITH_FAMILIES.some((family) => family === value);
+}
 export type PromptsmithTargetFamilyMode = "auto" | PromptsmithFamily;
 export type PromptsmithEnhancerModelMode = "active" | "fixed" | "family-linked";
 export type PromptsmithRewriteStrength = "light" | "balanced" | "strong";
@@ -36,6 +43,8 @@ export interface FamilyOverride {
 export interface FamilyEnhancerModels {
   gpt?: ModelRef;
   claude?: ModelRef;
+  /** Optional: without it, Gemini-style rewrites use the fallback family's model. */
+  gemini?: ModelRef;
 }
 
 export interface PromptsmithSettings {
@@ -44,7 +53,7 @@ export interface PromptsmithSettings {
   shortcutEnabled: boolean;
   shortcutKey: string;
   targetFamilyMode: PromptsmithTargetFamilyMode;
-  fallbackFamily: PromptsmithFamily;
+  fallbackFamily: PromptsmithFallbackFamily;
   exactModelOverrides: ExactModelOverride[];
   familyOverrides: FamilyOverride[];
   enhancerModelMode: PromptsmithEnhancerModelMode;
@@ -85,8 +94,16 @@ export interface ProjectMetadata {
   gitBranch?: string;
 }
 
+/** A skill or prompt template that leads the draft; the draft is its argument text. */
+export interface PromptsmithSlashCommand {
+  name: string;
+  kind: "skill" | "prompt template";
+  description?: string;
+}
+
 export interface PromptsmithContextPayload {
   draft: string;
+  slashCommand?: PromptsmithSlashCommand;
   activeModel?: ModelRef;
   targetFamily: PromptsmithFamily;
   rewriteStrength: PromptsmithRewriteStrength;
@@ -111,11 +128,14 @@ export interface PromptsmithDraftResolution {
   effectiveRewriteMode: PromptsmithEffectiveRewriteMode;
 }
 
+/** Whether the format retry ran: not at all, without a usable reply, or successfully. */
+export type EnhancementRetry = "none" | "retried" | "recovered";
+
 export interface PromptsmithEnhancementAttempt {
   outcome: "success" | "cancelled" | "failed";
+  /** Absent when the run failed before an enhancer model was chosen. */
   enhancerModel?: ModelRef;
-  retryUsed: boolean;
-  recoveredAfterRetry: boolean;
+  retry: EnhancementRetry;
   detail?: string;
 }
 
@@ -144,6 +164,7 @@ export interface ParsedPromptsmithCommand {
 export interface BuildPromptContextOptions {
   ctx: ExtensionContext;
   draft: string;
+  slashCommand?: PromptsmithSlashCommand;
   settings: PromptsmithSettings;
   activeModel: Model<Api> | undefined;
   targetFamily: PromptsmithFamily;

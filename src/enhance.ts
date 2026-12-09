@@ -26,11 +26,12 @@ import {
   type PromptsmithInvalidModelOutputError,
   parseEnhancedPrompt,
 } from "./parser.js";
+import { type DraftCommandSplit, splitDraftCommand } from "./slash-command.js";
 import { type PromptsmithRuntimeState } from "./state.js";
-import { buildClaudeStrategyRequest } from "./strategies/claude.js";
-import { buildGptStrategyRequest } from "./strategies/gpt.js";
+import { buildStrategyRequest } from "./strategies/shared.js";
 import {
   type EnhancementPreparation,
+  type EnhancementRetry,
   type PromptsmithEnhancementAttempt,
   type PromptsmithSettings,
 } from "./types.js";
@@ -63,6 +64,7 @@ export interface EnhancementServices {
   completeFn: CompleteFn;
   exec: ExtensionAPI["exec"];
   sendUserMessage: ExtensionAPI["sendUserMessage"];
+  getCommands: ExtensionAPI["getCommands"];
   refreshStatus: (ctx: ExtensionContext) => void;
   enhancementTimeoutMs?: number;
   runCancellableTask: (
@@ -72,10 +74,24 @@ export interface EnhancementServices {
   ) => Promise<string | null>;
 }
 
-interface EnhancementAttemptTracker {
-  retryUsed: boolean;
-  recoveredAfterRetry: boolean;
-  failureDetail?: string;
+/**
+ * How a run ended, decided once: the attempt to record and what to do with the editor.
+ * "ready" carries the reviewed text, which has not been applied yet.
+ */
+type EnhancementResult =
+  | { kind: "ready"; finalText: string; attempt: PromptsmithEnhancementAttempt }
+  | { kind: "cancelled"; notice: string; attempt: PromptsmithEnhancementAttempt }
+  | { kind: "failed"; error: unknown; attempt: PromptsmithEnhancementAttempt };
+
+/** A failure whose status-line summary differs from its full message. */
+class EnhancementFailure extends Error {
+  constructor(
+    message: string,
+    readonly summary: string
+  ) {
+    super(message);
+    this.name = "EnhancementFailure";
+  }
 }
 
 export async function enhanceEditorDraft(
@@ -94,31 +110,73 @@ export async function enhanceEditorDraft(
   // Pi expands paste markers here, as it does when the prompt is submitted.
   const draft = ctx.ui.getEditorText();
   requireNonEmptyDraft(draft);
+  const split = splitDraftCommand(draft, services.getCommands());
+  if (split.kind === "refused") {
+    throw new Error(`Promptsmith does not rewrite /${split.name}: ${split.reason}.`);
+  }
+  if (split.kind === "command-arguments" && !split.body.trim()) {
+    throw new Error(`Add the request after /${split.command.name} for Promptsmith to enhance.`);
+  }
 
   if (!runtime.tryStartEnhancement()) {
     throw new Error("Promptsmith is already enhancing the editor draft.");
   }
 
-  services.refreshStatus(ctx);
+  try {
+    services.refreshStatus(ctx);
+    const result = await runEnhancement(ctx, runtime, settings, draft, split, services);
+    if (result.kind !== "ready") {
+      runtime.rememberEnhancementAttempt(result.attempt);
+      restoreEditorDraft(ctx, draft);
+      if (result.kind === "failed") {
+        throw result.error;
+      }
+      ctx.ui.notify(result.notice, "info");
+      return;
+    }
 
-  let attempt: PromptsmithEnhancementAttempt | undefined;
+    let applied: { sent: boolean; error?: string };
+    try {
+      applied = await applyEnhancedPrompt(ctx, settings, result.finalText, services);
+    } catch (error) {
+      runtime.rememberEnhancementAttempt(failedAttempt(result.attempt, error));
+      restoreEditorDraft(ctx, draft);
+      throw error;
+    }
+    runtime.rememberEnhancementAttempt(result.attempt);
+    runtime.undo.store(draft);
+    ctx.ui.notify(buildSuccessMessage(result.attempt.retry, applied.sent), "info");
+    if (applied.error) {
+      ctx.ui.notify(applied.error, "warning");
+    }
+  } finally {
+    runtime.finishEnhancement();
+    services.refreshStatus(ctx);
+  }
+}
+
+async function runEnhancement(
+  ctx: ExtensionContext,
+  runtime: PromptsmithRuntimeState,
+  settings: PromptsmithSettings,
+  draft: string,
+  split: DraftCommandSplit,
+  services: EnhancementServices
+): Promise<EnhancementResult> {
   let preparation: EnhancementPreparation | undefined;
-  let editorUpdated = false;
-  const tracker: EnhancementAttemptTracker = {
-    retryUsed: false,
-    recoveredAfterRetry: false,
-  };
+  let retry: EnhancementRetry = "none";
+  const attempt = (outcome: PromptsmithEnhancementAttempt["outcome"]) =>
+    buildEnhancementAttempt(preparation, retry, outcome);
 
   try {
-    preparation = await prepareEnhancement(ctx, settings, draft, services);
-    const prepared = preparation;
-
+    const prepared = await prepareEnhancement(ctx, settings, draft, split, services);
+    preparation = prepared;
     runtime.rememberDraftResolution({
       intent: prepared.promptContext.intent,
       effectiveRewriteMode: prepared.promptContext.effectiveRewriteMode,
     });
 
-    const outcome = await services.runCancellableTask(
+    const enhanced = await services.runCancellableTask(
       ctx,
       `Promptsmith enhancing for ${prepared.resolvedTargetFamily.family} (${prepared.promptContext.effectiveRewriteMode})...`,
       (signal) =>
@@ -127,80 +185,59 @@ export async function enhanceEditorDraft(
           services.completeFn,
           signal,
           services.enhancementTimeoutMs ?? settings.enhancementTimeoutMs,
-          tracker
+          (next) => {
+            retry = next;
+          }
         )
     );
-
-    if (outcome === null) {
-      attempt = buildEnhancementAttempt(prepared, tracker, "cancelled");
-      ctx.ui.notify("Promptsmith enhancement cancelled.", "info");
-      return;
+    if (enhanced === null) {
+      return {
+        kind: "cancelled",
+        notice: "Promptsmith enhancement cancelled.",
+        attempt: attempt("cancelled"),
+      };
     }
 
+    const withCommand =
+      split.kind === "command-arguments" ? `${split.prefix}${enhanced}` : enhanced;
     const finalText = settings.previewBeforeReplace
-      ? await previewEnhancedPrompt(ctx, outcome)
-      : outcome;
-
+      ? await previewEnhancedPrompt(ctx, withCommand)
+      : withCommand;
     if (finalText === undefined) {
-      attempt = buildEnhancementAttempt(prepared, tracker, "cancelled");
-      ctx.ui.notify("Promptsmith preview cancelled. Editor left unchanged.", "info");
-      return;
+      return {
+        kind: "cancelled",
+        notice: "Promptsmith preview cancelled. Editor left unchanged.",
+        attempt: attempt("cancelled"),
+      };
     }
 
-    attempt = buildEnhancementAttempt(prepared, tracker, "success");
-    runtime.undo.store(draft);
-
-    const autoSendResult = await sendEnhancedPromptIfConfigured(ctx, settings, finalText, services);
-    if (!autoSendResult.sent) {
-      ctx.ui.setEditorText(finalText);
-    }
-    editorUpdated = true;
-
-    ctx.ui.notify(buildSuccessMessage(tracker, autoSendResult.sent), "info");
-    if (autoSendResult.error) {
-      ctx.ui.notify(autoSendResult.error, "warning");
-    }
+    return { kind: "ready", finalText, attempt: attempt("success") };
   } catch (error) {
-    const detail =
-      tracker.failureDetail ?? (error instanceof Error ? error.message : String(error));
-
-    if (preparation) {
-      attempt = {
-        ...buildEnhancementAttempt(preparation, tracker, "failed"),
-        detail,
-      };
-    } else if (typeof attempt === "undefined") {
-      attempt = {
-        outcome: "failed",
-        retryUsed: false,
-        recoveredAfterRetry: false,
-        detail,
-      };
-    } else if (attempt.outcome !== "cancelled") {
-      attempt = {
-        ...attempt,
-        outcome: "failed",
-        detail,
-      };
-    }
-
-    throw error;
-  } finally {
-    if (!editorUpdated) {
-      restoreEditorDraft(ctx, draft);
-    }
-    if (attempt) {
-      runtime.rememberEnhancementAttempt(attempt);
-    }
-    runtime.finishEnhancement();
-    services.refreshStatus(ctx);
+    return { kind: "failed", error, attempt: failedAttempt(attempt("failed"), error) };
   }
+}
+
+function failedAttempt(
+  attempt: PromptsmithEnhancementAttempt,
+  error: unknown
+): PromptsmithEnhancementAttempt {
+  return {
+    ...attempt,
+    outcome: "failed",
+    detail:
+      error instanceof EnhancementFailure
+        ? error.summary
+        : error instanceof Error
+          ? error.message
+          : String(error),
+  };
 }
 
 async function prepareEnhancement(
   ctx: ExtensionContext,
   settings: PromptsmithSettings,
   draft: string,
+  split: DraftCommandSplit,
   services: Pick<EnhancementServices, "exec">
 ): Promise<EnhancementPreparation> {
   const resolvedTargetFamily = resolveTargetFamily(settings, ctx.model);
@@ -212,17 +249,16 @@ async function prepareEnhancement(
   );
   const promptContext = await buildPromptContext({
     ctx,
-    draft,
+    ...(split.kind === "command-arguments"
+      ? { draft: split.body, slashCommand: split.command }
+      : { draft }),
     settings,
     activeModel: ctx.model,
     targetFamily: resolvedTargetFamily.family,
     enhancerModel: enhancerModel.model,
     exec: (command, args) => services.exec(command, args, { cwd: ctx.cwd }),
   });
-  const request =
-    resolvedTargetFamily.family === "claude"
-      ? buildClaudeStrategyRequest(promptContext)
-      : buildGptStrategyRequest(promptContext);
+  const request = buildStrategyRequest(promptContext);
 
   return {
     resolvedTargetFamily,
@@ -275,7 +311,7 @@ async function generateEnhancedPrompt(
   completeFn: CompleteFn,
   signal: AbortSignal,
   timeoutMs: number,
-  tracker: EnhancementAttemptTracker
+  onRetry: (retry: Exclude<EnhancementRetry, "none">) => void
 ): Promise<string | null> {
   const timeoutController = new AbortController();
   const timeoutId = setTimeout(() => timeoutController.abort(), timeoutMs);
@@ -295,16 +331,14 @@ async function generateEnhancedPrompt(
       return null;
     }
 
-    const primaryText = extractTextResponse(primaryResponse);
-
     try {
-      return parseEnhancedPrompt(primaryText);
+      return parseEnhancedResponse(primaryResponse);
     } catch (error) {
       if (!isInvalidModelOutputError(error)) {
         throw error;
       }
 
-      tracker.retryUsed = true;
+      onRetry("retried");
 
       const retryResponse = await runCompletion(
         completeFn,
@@ -319,29 +353,27 @@ async function generateEnhancedPrompt(
         return null;
       }
 
-      const retryText = extractTextResponse(retryResponse);
-
       try {
-        const parsed = parseEnhancedPrompt(retryText);
-        tracker.recoveredAfterRetry = true;
+        const parsed = parseEnhancedResponse(retryResponse);
+        onRetry("recovered");
         return parsed;
       } catch (retryError) {
         if (!isInvalidModelOutputError(retryError)) {
           throw retryError;
         }
 
-        tracker.failureDetail = buildInvalidModelOutputFailureSummary(error, retryError);
-        throw new Error(
+        throw new EnhancementFailure(
           buildInvalidModelOutputFailureMessage(
             preparation.enhancerModel.label,
             error,
-            primaryText,
+            primaryResponse,
             retryError,
-            retryText,
+            retryResponse,
             primaryResponse.stopReason === "length" || retryResponse.stopReason === "length"
               ? getOutputTokenLimit(preparation.enhancerModel.model)
               : undefined
-          )
+          ),
+          buildInvalidModelOutputFailureSummary(error, retryError)
         );
       }
     }
@@ -459,37 +491,53 @@ function buildRetryRequest(request: Context): Context {
 }
 
 function buildEnhancementAttempt(
-  preparation: EnhancementPreparation,
-  tracker: EnhancementAttemptTracker,
+  preparation: EnhancementPreparation | undefined,
+  retry: EnhancementRetry,
   outcome: PromptsmithEnhancementAttempt["outcome"]
 ): PromptsmithEnhancementAttempt {
   return {
     outcome,
-    enhancerModel: {
-      provider: preparation.enhancerModel.model.provider,
-      id: preparation.enhancerModel.model.id,
-    },
-    retryUsed: tracker.retryUsed,
-    recoveredAfterRetry: tracker.recoveredAfterRetry,
-    ...(tracker.failureDetail ? { detail: tracker.failureDetail } : {}),
+    ...(preparation
+      ? {
+          enhancerModel: {
+            provider: preparation.enhancerModel.model.provider,
+            id: preparation.enhancerModel.model.id,
+          },
+        }
+      : {}),
+    retry,
   };
 }
 
-function buildSuccessMessage(tracker: EnhancementAttemptTracker, autoSent: boolean): string {
+function buildSuccessMessage(retry: EnhancementRetry, autoSent: boolean): string {
   const action = autoSent
     ? "enhanced and submitted the refined prompt"
     : "enhanced the current draft";
 
-  return tracker.recoveredAfterRetry
+  return retry === "recovered"
     ? `Promptsmith ${action} after retrying the model output format once.`
     : `Promptsmith ${action}.`;
+}
+
+/** Auto-sends the reviewed text, or puts it in the editor when it is not sent. */
+async function applyEnhancedPrompt(
+  ctx: ExtensionContext,
+  settings: PromptsmithSettings,
+  finalText: string,
+  services: Pick<EnhancementServices, "sendUserMessage" | "getCommands">
+): Promise<{ sent: boolean; error?: string }> {
+  const result = await sendEnhancedPromptIfConfigured(ctx, settings, finalText, services);
+  if (!result.sent) {
+    ctx.ui.setEditorText(finalText);
+  }
+  return result;
 }
 
 async function sendEnhancedPromptIfConfigured(
   ctx: ExtensionContext,
   settings: PromptsmithSettings,
   finalText: string,
-  services: Pick<EnhancementServices, "sendUserMessage">
+  services: Pick<EnhancementServices, "sendUserMessage" | "getCommands">
 ): Promise<{ sent: boolean; error?: string }> {
   if (!settings.autoSendEnhancedPrompt) {
     return { sent: false };
@@ -513,12 +561,28 @@ async function sendEnhancedPromptIfConfigured(
     };
   }
 
+  // Extension-sent messages skip command expansion unless asked, which would hand the
+  // model a literal "/skill:name". Expansion also runs extension commands, so it is
+  // only enabled when the final (possibly edited) text leads with a skill or template.
+  // pi's own editor trims what it submits; command expansion needs the leading "/".
+  const submitted = finalText.trim();
+  const finalSplit = splitDraftCommand(submitted, services.getCommands());
+  if (finalSplit.kind === "refused") {
+    // Sent without expansion pi would hand the model the literal command;
+    // with it, the edited arguments could run an extension command.
+    return {
+      sent: false,
+      error: `Promptsmith left the refined prompt in the editor because it now starts with /${finalSplit.name}; submit it yourself.`,
+    };
+  }
+  const expandPromptTemplates = finalSplit.kind === "command-arguments";
   try {
-    if (ctx.isIdle()) {
-      services.sendUserMessage(finalText);
-    } else {
-      services.sendUserMessage(finalText, { deliverAs: settings.autoSendBusyBehavior });
-    }
+    services.sendUserMessage(submitted, {
+      expandPromptTemplates,
+      // pi reads deliverAs only when a run is active, including one that starts
+      // while pi prepares this prompt, so it is always passed.
+      deliverAs: settings.autoSendBusyBehavior,
+    });
   } catch (error) {
     // Defensive: pi reports send failures asynchronously, but a synchronous throw
     // must still leave the refined prompt in the editor.
@@ -538,7 +602,12 @@ async function findAutoSendBlocker(ctx: ExtensionContext): Promise<string | unde
     return "no Pi model is selected to send it to.";
   }
 
-  // While pi is busy the prompt is queued before pi checks auth.
+  const busy = findBusyBlocker(ctx);
+  if (busy) {
+    return busy;
+  }
+
+  // While an agent run is active the prompt is queued before pi checks auth.
   if (!ctx.isIdle() || ctx.modelRegistry.hasConfiguredAuth(model)) {
     return undefined;
   }
@@ -547,8 +616,20 @@ async function findAutoSendBlocker(ctx: ExtensionContext): Promise<string | unde
   // when resolving it fails too.
   const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
   return auth.ok
-    ? undefined
+    ? // Compaction may have started while the credentials resolved.
+      findBusyBlocker(ctx)
     : `${model.provider}/${model.id} has no usable credentials: ${auth.error}`;
+}
+
+/**
+ * Busy without an agent run is compaction, a branch summary, or a pause between
+ * runs. pi rejects prompts during the first two and the extension API cannot
+ * tell them apart, so the prompt is left for the user.
+ */
+function findBusyBlocker(ctx: ExtensionContext): string | undefined {
+  return !ctx.isIdle() && ctx.signal === undefined
+    ? "pi is busy with work it may not queue a prompt behind, such as compaction; submit it when pi is ready."
+    : undefined;
 }
 
 function createCompletionStopReasonError(
@@ -575,9 +656,9 @@ function buildInvalidModelOutputFailureSummary(
 function buildInvalidModelOutputFailureMessage(
   enhancerModelLabel: string,
   primaryError: PromptsmithInvalidModelOutputError,
-  primaryText: string,
+  primaryResponse: AssistantMessage,
   retryError: PromptsmithInvalidModelOutputError,
-  retryText: string,
+  retryResponse: AssistantMessage,
   outputLimitHit: number | undefined
 ): string {
   return [
@@ -588,19 +669,26 @@ function buildInvalidModelOutputFailureMessage(
       ? [`The response stopped at the ${outputLimitHit}-token output limit (stop reason: length).`]
       : []),
     `Expected exactly one sentinel block: ${buildSentinelReminder()}`,
-    `Primary response preview: ${formatModelOutputPreview(primaryText)}`,
-    `Retry response preview: ${formatModelOutputPreview(retryText)}`,
+    `Primary response preview: ${formatResponsePreview(primaryResponse)}`,
+    `Retry response preview: ${formatResponsePreview(retryResponse)}`,
     "Try /promptsmith status to inspect the current enhancer configuration or switch to a more format-reliable enhancer model.",
   ].join("\n");
 }
 
-function formatModelOutputPreview(text: string, maxLength = 220): string {
-  const normalized = text.replace(/\s+/g, " ").trim();
+function formatResponsePreview(response: AssistantMessage, maxLength = 220): string {
+  const normalized = extractTextResponse(response).replace(/\s+/g, " ").trim();
+  const notes = [
+    ...(response.stopReason !== "stop" ? [`stop reason: ${response.stopReason}`] : []),
+    ...(!normalized && extractThinkingResponse(response) ? ["thinking only"] : []),
+  ];
+  const suffix = notes.length > 0 ? ` (${notes.join("; ")})` : "";
   if (!normalized) {
-    return "<empty response>";
+    return `<empty response>${suffix}`;
   }
 
-  return normalized.length <= maxLength ? normalized : `${normalized.slice(0, maxLength - 1)}…`;
+  const preview =
+    normalized.length <= maxLength ? normalized : `${normalized.slice(0, maxLength - 1)}…`;
+  return `${preview}${suffix}`;
 }
 
 /**
@@ -622,8 +710,40 @@ async function previewEnhancedPrompt(
   return ctx.ui.editor("Review enhanced prompt", enhancedPrompt);
 }
 
+/**
+ * Some reasoning models served through OpenAI-compatible gateways put the whole
+ * answer in the reasoning channel and return no text. Accept the thinking only
+ * when it is exactly one sentinel block, so draft attempts never leak through.
+ */
+function parseEnhancedResponse(response: AssistantMessage): string {
+  const text = extractTextResponse(response);
+  try {
+    return parseEnhancedPrompt(text);
+  } catch (error) {
+    // A reply cut off (length) or waiting on a tool (toolUse) may hold a draft answer.
+    const thinking =
+      text || response.stopReason !== "stop" ? "" : extractThinkingResponse(response);
+    if (!thinking || !isInvalidModelOutputError(error)) {
+      throw error;
+    }
+    try {
+      return parseEnhancedPrompt(thinking);
+    } catch {
+      // The model returned no text; report that rather than how its reasoning was shaped.
+      throw error;
+    }
+  }
+}
+
 function extractTextResponse(response: AssistantMessage): string {
   return contentText(response.content).trim();
+}
+
+function extractThinkingResponse(response: AssistantMessage): string {
+  return response.content
+    .flatMap((part) => (part.type === "thinking" && part.redacted !== true ? [part.thinking] : []))
+    .join("\n")
+    .trim();
 }
 
 function waitForAbort<T>(signal: AbortSignal, value: T): Promise<T> {
@@ -667,9 +787,12 @@ export function buildEnhancerModeLabel(
         ? `${settings.fixedEnhancerModel.provider}/${settings.fixedEnhancerModel.id}`
         : "fixed (unconfigured)";
     case "family-linked": {
-      const gpt = settings.familyEnhancerModels?.gpt;
-      const claude = settings.familyEnhancerModels?.claude;
-      return `family-linked (${gpt ? `${gpt.provider}/${gpt.id}` : "gpt:unset"}; ${claude ? `${claude.provider}/${claude.id}` : "claude:unset"})`;
+      const { gpt, claude, gemini } = settings.familyEnhancerModels ?? {};
+      return `family-linked (${[
+        gpt ? `${gpt.provider}/${gpt.id}` : "gpt:unset",
+        claude ? `${claude.provider}/${claude.id}` : "claude:unset",
+        ...(gemini ? [`${gemini.provider}/${gemini.id}`] : []),
+      ].join("; ")})`;
     }
   }
 }

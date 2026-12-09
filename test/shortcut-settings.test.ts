@@ -108,6 +108,8 @@ void test("status report includes the configured shortcut key", () => {
   assert.match(report, /shortcut key: Ctrl\+Alt\+P/);
   assert.equal(formatShortcutKey("ctrl+alt+p"), "Ctrl+Alt+P");
   assert.equal(formatShortcutKey("ctrl++"), "Ctrl++");
+  // Multi-word names take pi-tui's Key spelling.
+  assert.equal(formatShortcutKey("ctrl+pageup"), "Ctrl+PageUp");
 });
 
 void test("pi uses its Windows keybindings on Windows and WSL", () => {

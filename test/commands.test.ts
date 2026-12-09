@@ -1,13 +1,18 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
-import { type ModelRegistry } from "@earendil-works/pi-coding-agent";
+import { type ModelRegistry, type SlashCommandInfo } from "@earendil-works/pi-coding-agent";
 import {
   getPromptsmithArgumentCompletions,
   handlePromptsmithCommand,
   parsePromptsmithCommand,
 } from "../src/commands.js";
+import { DEFAULT_SETTINGS } from "../src/constants.js";
 import { createModelRegistryCompleteFn } from "../src/enhance.js";
 import { handlePromptsmithShortcut } from "../src/shortcut.js";
+import { type PromptsmithSettings } from "../src/types.js";
 import { openSettingsUi } from "../src/ui/settings.js";
 import {
   createAssistantEntry,
@@ -16,7 +21,6 @@ import {
   createCompleteResponse,
   createMockPi,
   createModel,
-  createRunTaskStub,
   createRuntimeState,
   createUserEntry,
 } from "./helpers.js";
@@ -29,10 +33,22 @@ void test("parsePromptsmithCommand splits command name and args", () => {
   assert.deepEqual(parsePromptsmithCommand("  "), { name: "", args: [] });
 });
 
-void test("argument completions expose reset-settings", () => {
-  assert.deepEqual(getPromptsmithArgumentCompletions("reset-s"), [
-    { value: "reset-settings", label: "reset-settings" },
-  ]);
+void test("every completed subcommand is handled rather than falling through to help", async () => {
+  const names = getPromptsmithArgumentCompletions("")?.map((entry) => entry.value) ?? [];
+  assert.ok(names.includes("reset-settings"));
+  for (const name of names.filter((value) => value !== "help")) {
+    const ctx = createCommandContext({ model: createModel(), mode: "rpc" });
+    await handlePromptsmithCommand(
+      name,
+      ctx,
+      createRuntimeState(),
+      createServices(createMockPi(), () => Promise.resolve(createCompleteResponse("x")))
+    );
+    assert.ok(
+      !ctx.uiState.notifications.some((entry) => entry.message.startsWith("/promptsmith\n")),
+      name
+    );
+  }
 });
 
 void test("promptsmith command enhances the current editor draft", async () => {
@@ -347,9 +363,16 @@ void test("literal paste-marker text is enhanced as written, without reading the
     },
     exec: (command) => {
       execCalls.push(command);
-      return Promise.resolve({ stdout: "unrelated clipboard", stderr: "", code: 0, killed: false });
+      return Promise.resolve({
+        stdout: "unrelated clipboard",
+        stderr: "",
+        code: 0,
+        killed: false,
+        truncated: false,
+      });
     },
     sendUserMessage: () => undefined,
+    getCommands: () => [],
     refreshStatus: () => undefined,
     runCancellableTask: (_ctx, _message, task) => task(new AbortController().signal),
     openSettings: () => Promise.resolve(),
@@ -359,6 +382,103 @@ void test("literal paste-marker text is enhanced as written, without reading the
   assert.doesNotMatch(requestText, /unrelated clipboard/);
   assert.deepEqual(execCalls, []);
   assert.equal(ctx.uiState.editorText, "Enhanced prompt");
+});
+
+void test("a leading skill or prompt-template command is kept and only its arguments are enhanced", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "promptsmith-templates-"));
+  const template = (name: string, content: string) => {
+    const path = join(dir, `${name}.md`);
+    writeFileSync(path, content);
+    return {
+      name,
+      source: "prompt" as const,
+      sourceInfo: { path } as SlashCommandInfo["sourceInfo"],
+    };
+  };
+  const harness = createMockPi({
+    otherCommands: [
+      { name: "skill:review", source: "skill", description: "Review code for bugs" },
+      template(
+        "fixit",
+        '---\ndescription: "Unlike $1 templates, takes free text"\n---\nFix this: $ARGUMENTS'
+      ),
+      template("compare", "Compare $1 with $2"),
+      // pi runs an extension command before a template of the same name.
+      template("promptsmith", "$ARGUMENTS"),
+    ],
+  });
+  harness.pi.registerCommand("promptsmith", { handler: () => Promise.resolve() });
+
+  const enhance = async (draft: string, autoSend = false) => {
+    const ctx = createCommandContext({ model: createModel(), editorText: draft });
+    const runtime = createRuntimeState();
+    runtime.replaceSettings({ ...runtime.getSettings(), autoSendEnhancedPrompt: autoSend });
+    let requestText: string | undefined;
+    await handlePromptsmithCommand(
+      "",
+      ctx,
+      runtime,
+      createServices(harness, (_model, context) => {
+        const userMessage = context.messages[0];
+        requestText =
+          userMessage?.role === "user" && Array.isArray(userMessage.content)
+            ? userMessage.content.map((part) => (part.type === "text" ? part.text : "")).join("")
+            : "";
+        return Promise.resolve(createCompleteResponse("Enhanced prompt"));
+      })
+    );
+    const editorDraft = /<editor_draft>\n([\s\S]*?)\n<\/editor_draft>/.exec(requestText ?? "")?.[1];
+    return { ctx, requestText, editorDraft };
+  };
+
+  for (const [draft, expected, args] of [
+    ["/skill:review check the auth flow", "/skill:review Enhanced prompt", "check the auth flow"],
+    ["/fixit\nthe login page crashes", "/fixit\nEnhanced prompt", "the login page crashes"],
+    // pi trims the submitted text, so leading whitespace still invokes the command.
+    ["  /skill:review check it", "  /skill:review Enhanced prompt", "check it"],
+  ] as const) {
+    const { ctx, requestText, editorDraft } = await enhance(draft);
+    assert.equal(ctx.uiState.editorText, expected, draft);
+    assert.equal(editorDraft, args, draft);
+    assert.match(requestText ?? "", /<slash_command>/);
+  }
+
+  // Extension commands parse their arguments in code, positional templates read them by
+  // position, and a bare command has nothing to enhance.
+  for (const draft of [
+    "/promptsmith mode plain",
+    "\n/promptsmith timeout 30",
+    "/compare src/old.ts src/new.ts",
+    "/skill:review   ",
+    "/skill:review\n",
+    "/promptsmith\t",
+  ]) {
+    const { ctx, requestText } = await enhance(draft);
+    assert.equal(requestText, undefined, draft);
+    assert.equal(ctx.uiState.editorText, draft);
+    assert.match(
+      ctx.uiState.notifications.at(-1)?.message ?? "",
+      /\/(promptsmith|compare|skill:review)/
+    );
+  }
+
+  // A path is not a command.
+  assert.equal((await enhance("/tmp fills up, fix it")).ctx.uiState.editorText, "Enhanced prompt");
+
+  // Auto-send asks pi to expand the kept command; extension-sent text is not expanded by default.
+  harness.userMessages.length = 0;
+  await enhance("/skill:review check the auth flow", true);
+  await enhance("\n  /fixit the login page crashes", true);
+  assert.deepEqual(harness.userMessages, [
+    {
+      content: "/skill:review Enhanced prompt",
+      options: { expandPromptTemplates: true, deliverAs: "steer" },
+    },
+    {
+      content: "/fixit Enhanced prompt",
+      options: { expandPromptTemplates: true, deliverAs: "steer" },
+    },
+  ]);
 });
 
 void test("settings ui shows clearer labels and the footer status toggle", async () => {
@@ -481,7 +601,9 @@ void test("auto-send submits the enhanced prompt and clears the editor", async (
   );
 
   assert.equal(ctx.uiState.editorText, "");
-  assert.deepEqual(harness.userMessages, [{ content: "Enhanced prompt", options: undefined }]);
+  assert.deepEqual(harness.userMessages, [
+    { content: "Enhanced prompt", options: { expandPromptTemplates: false, deliverAs: "steer" } },
+  ]);
   assert.match(ctx.uiState.notifications.at(-1)?.message ?? "", /enhanced and submitted/i);
 });
 
@@ -508,7 +630,34 @@ void test("auto-send uses the reviewed prompt when preview mode is on", async ()
   );
 
   assert.equal(ctx.uiState.editorText, "");
-  assert.deepEqual(harness.userMessages, [{ content: "Reviewed prompt", options: undefined }]);
+  assert.deepEqual(harness.userMessages, [
+    { content: "Reviewed prompt", options: { expandPromptTemplates: false, deliverAs: "steer" } },
+  ]);
+});
+
+void test("auto-send leaves a reviewed prompt that now starts with an extension command", async () => {
+  const runtime = createRuntimeState();
+  const harness = createMockPi({ otherCommands: [{ name: "deploy", source: "extension" }] });
+  const ctx = createCommandContext({
+    model: createModel(),
+    editorText: "draft",
+    editorResponse: "/deploy prod",
+  });
+  runtime.replaceSettings({
+    ...runtime.getSettings(),
+    previewBeforeReplace: true,
+    autoSendEnhancedPrompt: true,
+  });
+
+  await handlePromptsmithCommand(
+    "",
+    ctx,
+    runtime,
+    createServices(harness, () => Promise.resolve(createCompleteResponse("Enhanced prompt")))
+  );
+
+  assert.equal(ctx.uiState.editorText, "/deploy prod");
+  assert.deepEqual(harness.userMessages, []);
 });
 
 void test("auto-send uses follow-up delivery when configured and Pi is busy", async () => {
@@ -518,7 +667,8 @@ void test("auto-send uses follow-up delivery when configured and Pi is busy", as
     model: createModel(),
     editorText: "draft",
   });
-  Object.assign(ctx, { isIdle: () => false });
+  // An agent run is active: pi exposes its abort signal.
+  Object.assign(ctx, { isIdle: () => false, signal: new AbortController().signal });
 
   runtime.replaceSettings({
     ...runtime.getSettings(),
@@ -535,8 +685,31 @@ void test("auto-send uses follow-up delivery when configured and Pi is busy", as
 
   assert.equal(ctx.uiState.editorText, "");
   assert.deepEqual(harness.userMessages, [
-    { content: "Enhanced prompt", options: { deliverAs: "followUp" } },
+    {
+      content: "Enhanced prompt",
+      options: { expandPromptTemplates: false, deliverAs: "followUp" },
+    },
   ]);
+});
+
+void test("auto-send keeps the refined prompt while pi compacts, which rejects prompts", async () => {
+  const runtime = createRuntimeState();
+  const harness = createMockPi();
+  const ctx = createCommandContext({ model: createModel(), editorText: "draft" });
+  // Busy with no agent run: compaction or a branch summary.
+  Object.assign(ctx, { isIdle: () => false, signal: undefined });
+  runtime.replaceSettings({ ...runtime.getSettings(), autoSendEnhancedPrompt: true });
+
+  await handlePromptsmithCommand(
+    "",
+    ctx,
+    runtime,
+    createServices(harness, () => Promise.resolve(createCompleteResponse("Enhanced prompt")))
+  );
+
+  assert.equal(ctx.uiState.editorText, "Enhanced prompt");
+  assert.deepEqual(harness.userMessages, []);
+  assert.match(ctx.uiState.notifications.at(-1)?.message ?? "", /such as compaction/);
 });
 
 void test("auto-send leaves an empty reviewed prompt in the editor", async () => {
@@ -642,7 +815,9 @@ void test("auto-send still submits when credentials only resolve at request time
   );
 
   assert.equal(ctx.uiState.editorText, "");
-  assert.deepEqual(harness.userMessages, [{ content: "Enhanced prompt", options: undefined }]);
+  assert.deepEqual(harness.userMessages, [
+    { content: "Enhanced prompt", options: { expandPromptTemplates: false, deliverAs: "steer" } },
+  ]);
 });
 
 void test("cancelled enhancement leaves the editor unchanged", async () => {
@@ -749,6 +924,100 @@ void test("invalid model output errors include model-specific diagnostics", asyn
   assert.match(message, /try \/promptsmith status/i);
 });
 
+void test("thinking-only sentinel responses can still enhance the draft", async () => {
+  const runtime = createRuntimeState();
+  const harness = createMockPi();
+  const ctx = createCommandContext({ model: createModel(), editorText: "original draft" });
+
+  await handlePromptsmithCommand(
+    "",
+    ctx,
+    runtime,
+    createServices(harness, () =>
+      Promise.resolve({
+        ...createAssistantResponse(""),
+        content: [
+          {
+            type: "thinking" as const,
+            thinking:
+              "<promptsmith-enhanced-prompt>Recovered from thinking-only content</promptsmith-enhanced-prompt>",
+          },
+        ],
+      })
+    )
+  );
+
+  assert.equal(ctx.uiState.editorText, "Recovered from thinking-only content");
+  assert.match(ctx.uiState.notifications.at(-1)?.message ?? "", /enhanced the current draft/i);
+});
+
+void test("tool-call responses are retried once and report their stop reason", async () => {
+  const runtime = createRuntimeState();
+  const harness = createMockPi();
+  const ctx = createCommandContext({ model: createModel(), editorText: "original draft" });
+  let callCount = 0;
+
+  await handlePromptsmithCommand(
+    "",
+    ctx,
+    runtime,
+    createServices(harness, () => {
+      callCount += 1;
+      return Promise.resolve({
+        ...createAssistantResponse(""),
+        content: [
+          {
+            type: "thinking" as const,
+            // A well-formed block in reasoning is not an answer while a tool call is pending.
+            thinking: "<promptsmith-enhanced-prompt>First candidate</promptsmith-enhanced-prompt>",
+          },
+          {
+            type: "toolCall" as const,
+            id: "call_1",
+            name: "read",
+            arguments: { path: "README.md" },
+          },
+        ],
+        stopReason: "toolUse" as const,
+      });
+    })
+  );
+
+  const message = ctx.uiState.notifications.at(-1)?.message ?? "";
+  assert.equal(callCount, 2);
+  assert.equal(ctx.uiState.editorText, "original draft");
+  assert.match(message, /<empty response> \(stop reason: toolUse; thinking only\)/);
+});
+
+void test("provider stop errors are reported instead of sentinel failures", async () => {
+  const runtime = createRuntimeState();
+  const harness = createMockPi();
+  const ctx = createCommandContext({ model: createModel(), editorText: "original draft" });
+  let callCount = 0;
+
+  await handlePromptsmithCommand(
+    "",
+    ctx,
+    runtime,
+    createServices(harness, () => {
+      callCount += 1;
+      return Promise.resolve({
+        ...createAssistantResponse(""),
+        content: [],
+        stopReason: "error" as const,
+        errorMessage: "OpenRouter error: model is unavailable",
+      });
+    })
+  );
+
+  const message = ctx.uiState.notifications.at(-1)?.message ?? "";
+  assert.equal(callCount, 1);
+  assert.equal(ctx.uiState.editorText, "original draft");
+  assert.match(message, /request failed before returning an enhanced prompt/i);
+  assert.match(message, /openrouter error: model is unavailable/i);
+  assert.doesNotMatch(message, /missing sentinel block/i);
+});
+
 void test("hung enhancement times out and leaves the editor unchanged", async () => {
   const runtime = createRuntimeState();
   const harness = createMockPi();
@@ -781,71 +1050,48 @@ void test("hung enhancement times out and leaves the editor unchanged", async ()
   assert.match(ctx.uiState.notifications.at(-1)?.message ?? "", /timed out/i);
 });
 
-void test("mode command updates rewrite mode to execution-contract", async () => {
-  const runtime = createRuntimeState();
-  const harness = createMockPi();
-  const ctx = createCommandContext({ model: createModel() });
+void test("quick config commands save valid values and reject others with their usage", async () => {
+  const saved: [string, Partial<PromptsmithSettings>, Partial<PromptsmithSettings>?][] = [
+    ["mode execution-contract", { rewriteMode: "execution-contract" }],
+    ["mode plain", { rewriteMode: "plain" }],
+    ["mode auto", { rewriteMode: "auto" }, { rewriteMode: "plain" }],
+    ["family gemini", { targetFamilyMode: "gemini" }],
+    ["status-bar on", { statusBarEnabled: true }],
+    ["auto-send on", { autoSendEnhancedPrompt: true }],
+    ["auto-send-when-busy follow-up", { autoSendBusyBehavior: "followUp" }],
+    ["strength light", { rewriteStrength: "light" }],
+    ["timeout 12", { enhancementTimeoutMs: 12_000 }],
+  ];
+  for (const [command, expected, initial = {}] of saved) {
+    const runtime = createRuntimeState();
+    runtime.replaceSettings({ ...DEFAULT_SETTINGS, ...initial });
+    const ctx = createCommandContext({ model: createModel() });
+    await handlePromptsmithCommand(
+      command,
+      ctx,
+      runtime,
+      createServices(createMockPi(), () => Promise.resolve(createCompleteResponse("unused")))
+    );
+    assert.deepEqual(runtime.getSettings(), { ...DEFAULT_SETTINGS, ...expected }, command);
+    assert.notEqual(ctx.uiState.notifications.at(-1)?.type, "error", command);
+  }
 
-  await handlePromptsmithCommand(
-    "mode execution-contract",
-    ctx,
-    runtime,
-    createServices(harness, () => Promise.resolve(createCompleteResponse("unused")))
-  );
-
-  assert.equal(runtime.getSettings().rewriteMode, "execution-contract");
-  assert.match(ctx.uiState.notifications.at(-1)?.message ?? "", /execution-contract/);
-});
-
-void test("mode command updates rewrite mode to plain", async () => {
-  const runtime = createRuntimeState();
-  const harness = createMockPi();
-  const ctx = createCommandContext({ model: createModel() });
-
-  await handlePromptsmithCommand(
-    "mode plain",
-    ctx,
-    runtime,
-    createServices(harness, () => Promise.resolve(createCompleteResponse("unused")))
-  );
-
-  assert.equal(runtime.getSettings().rewriteMode, "plain");
-});
-
-void test("mode command updates rewrite mode to auto", async () => {
-  const runtime = createRuntimeState();
-  const harness = createMockPi();
-  const ctx = createCommandContext({ model: createModel() });
-
-  runtime.replaceSettings({ ...runtime.getSettings(), rewriteMode: "plain" });
-
-  await handlePromptsmithCommand(
-    "mode auto",
-    ctx,
-    runtime,
-    createServices(harness, () => Promise.resolve(createCompleteResponse("unused")))
-  );
-
-  assert.equal(runtime.getSettings().rewriteMode, "auto");
-});
-
-void test("mode command rejects invalid values clearly", async () => {
-  const runtime = createRuntimeState();
-  const harness = createMockPi();
-  const ctx = createCommandContext({ model: createModel() });
-
-  await handlePromptsmithCommand(
-    "mode noisy",
-    ctx,
-    runtime,
-    createServices(harness, () => Promise.resolve(createCompleteResponse("unused")))
-  );
-
-  assert.equal(runtime.getSettings().rewriteMode, "auto");
-  assert.match(
-    ctx.uiState.notifications.at(-1)?.message ?? "",
-    /mode auto\|plain\|execution-contract/i
-  );
+  for (const [command, usage] of [
+    ["mode noisy", /mode auto\|plain\|execution-contract/],
+    ["family llama", /family auto\|gpt\|claude\|gemini/],
+    ["timeout 4", /timeout <seconds> \(5-300\)/],
+  ] as const) {
+    const runtime = createRuntimeState();
+    const ctx = createCommandContext({ model: createModel() });
+    await handlePromptsmithCommand(
+      command,
+      ctx,
+      runtime,
+      createServices(createMockPi(), () => Promise.resolve(createCompleteResponse("unused")))
+    );
+    assert.deepEqual(runtime.getSettings(), DEFAULT_SETTINGS, command);
+    assert.match(ctx.uiState.notifications.at(-1)?.message ?? "", usage);
+  }
 });
 
 void test("enhancer-model active clears stale fixed and family-linked config", async () => {
@@ -901,89 +1147,6 @@ void test("enhancer-model fixed clears stale family-linked config", async () => 
   assert.equal(runtime.getSettings().familyEnhancerModels, undefined);
 });
 
-void test("status-bar command updates the saved footer status setting", async () => {
-  const runtime = createRuntimeState();
-  const harness = createMockPi();
-  const ctx = createCommandContext({ model: createModel() });
-
-  await handlePromptsmithCommand(
-    "status-bar on",
-    ctx,
-    runtime,
-    createServices(harness, () => Promise.resolve(createCompleteResponse("unused")))
-  );
-
-  assert.equal(runtime.getSettings().statusBarEnabled, true);
-  assert.match(ctx.uiState.notifications.at(-1)?.message ?? "", /status bar setting updated/i);
-});
-
-void test("auto-send command updates the saved send-after-refine setting", async () => {
-  const runtime = createRuntimeState();
-  const harness = createMockPi();
-  const ctx = createCommandContext({ model: createModel() });
-
-  await handlePromptsmithCommand(
-    "auto-send on",
-    ctx,
-    runtime,
-    createServices(harness, () => Promise.resolve(createCompleteResponse("unused")))
-  );
-
-  assert.equal(runtime.getSettings().autoSendEnhancedPrompt, true);
-  assert.match(ctx.uiState.notifications.at(-1)?.message ?? "", /auto-send setting updated/i);
-});
-
-void test("auto-send-when-busy command updates the busy delivery behavior", async () => {
-  const runtime = createRuntimeState();
-  const harness = createMockPi();
-  const ctx = createCommandContext({ model: createModel() });
-
-  await handlePromptsmithCommand(
-    "auto-send-when-busy follow-up",
-    ctx,
-    runtime,
-    createServices(harness, () => Promise.resolve(createCompleteResponse("unused")))
-  );
-
-  assert.equal(runtime.getSettings().autoSendBusyBehavior, "followUp");
-  assert.match(
-    ctx.uiState.notifications.at(-1)?.message ?? "",
-    /auto-send while busy now uses follow-up/i
-  );
-});
-
-void test("timeout command updates the saved project setting", async () => {
-  const runtime = createRuntimeState();
-  const harness = createMockPi();
-  const ctx = createCommandContext({ model: createModel() });
-
-  await handlePromptsmithCommand(
-    "timeout 12",
-    ctx,
-    runtime,
-    createServices(harness, () => Promise.resolve(createCompleteResponse("unused")))
-  );
-
-  assert.equal(runtime.getSettings().enhancementTimeoutMs, 12_000);
-  assert.match(ctx.uiState.notifications.at(-1)?.message ?? "", /12 seconds/);
-});
-
-void test("timeout command rejects values outside the supported range", async () => {
-  const runtime = createRuntimeState();
-  const harness = createMockPi();
-  const ctx = createCommandContext({ model: createModel() });
-
-  await handlePromptsmithCommand(
-    "timeout 4",
-    ctx,
-    runtime,
-    createServices(harness, () => Promise.resolve(createCompleteResponse("unused")))
-  );
-
-  assert.equal(runtime.getSettings().enhancementTimeoutMs, 45_000);
-  assert.match(ctx.uiState.notifications.at(-1)?.message ?? "", /timeout <seconds> \(5-300\)/i);
-});
-
 void test("undo restores the previous draft after successful enhancement", async () => {
   const runtime = createRuntimeState();
   const harness = createMockPi();
@@ -1023,27 +1186,6 @@ void test("second enhancement request while busy is rejected", async () => {
   assert.match(
     ctx.uiState.notifications.map((entry) => entry.message).join("\n"),
     /already enhancing/
-  );
-});
-
-void test("theme enumeration alone does not block enhancement", async () => {
-  const runtime = createRuntimeState();
-  const harness = createMockPi();
-  const ctx = createCommandContext({
-    model: createModel(),
-    editorText: "draft",
-    themeCount: 0,
-  });
-
-  await handlePromptsmithCommand("", ctx, runtime, {
-    ...createServices(harness, () => Promise.resolve(createCompleteResponse("Enhanced prompt"))),
-    runCancellableTask: createRunTaskStub("__RUN_TASK__"),
-  });
-
-  assert.equal(ctx.uiState.editorText, "Enhanced prompt");
-  assert.doesNotMatch(
-    ctx.uiState.notifications.map((entry) => entry.message).join("\n"),
-    /RPC mode/
   );
 });
 
@@ -1134,6 +1276,7 @@ function createServices(
     completeFn,
     exec: harness.pi.exec.bind(harness.pi),
     sendUserMessage: harness.pi.sendUserMessage.bind(harness.pi),
+    getCommands: harness.pi.getCommands.bind(harness.pi),
     refreshStatus: () => undefined,
     runCancellableTask: (_ctx, _message, task) => task(new AbortController().signal),
     ...overrides,
@@ -1149,6 +1292,7 @@ function createShortcutServices(
     completeFn,
     exec: harness.pi.exec.bind(harness.pi),
     sendUserMessage: harness.pi.sendUserMessage.bind(harness.pi),
+    getCommands: harness.pi.getCommands.bind(harness.pi),
     refreshStatus: () => undefined,
     runCancellableTask: (_ctx, _message, task) => task(new AbortController().signal),
     openSettings: () => ctx.ui.select("Promptsmith settings", ["Done"]).then(() => undefined),

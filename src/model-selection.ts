@@ -41,10 +41,13 @@ export function resolveEnhancerModel(
     }
 
     case "family-linked": {
+      // Gemini models are routed by name since 0.5; a family-linked setup made before
+      // that keeps rewriting for them with the fallback family's model.
       const familyRef =
-        targetFamily === "gpt"
-          ? settings.familyEnhancerModels?.gpt
-          : settings.familyEnhancerModels?.claude;
+        settings.familyEnhancerModels?.[targetFamily] ??
+        (targetFamily === "gemini"
+          ? settings.familyEnhancerModels?.[settings.fallbackFamily]
+          : undefined);
       if (!familyRef) {
         throw new Error(
           `Promptsmith enhancer-model mode is 'family-linked', but no ${targetFamily} enhancer model is configured.`

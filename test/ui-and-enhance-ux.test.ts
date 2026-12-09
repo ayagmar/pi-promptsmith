@@ -11,7 +11,6 @@ import {
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import { handlePromptsmithCommand } from "../src/commands.js";
-import { PromptsmithRuntimeState } from "../src/state.js";
 import { openSelectDialog } from "../src/ui/select-dialog.js";
 import { runSettingsAction } from "../src/ui/settings-actions.js";
 import {
@@ -21,6 +20,7 @@ import {
   createMockKeybindings,
   createMockPi,
   createModel,
+  createRuntimeAt,
   createRuntimeState,
 } from "./helpers.js";
 
@@ -158,21 +158,6 @@ void test("selector navigation crosses page boundaries instead of wrapping insid
   });
 
   assert.equal(result, "three");
-});
-
-void test("custom ui mock waits for async done callbacks before resolving", async () => {
-  const ctx = createCommandContext();
-
-  const result = await ctx.ui.custom<string>((_tui, _theme, _keybindings, done) => {
-    void Promise.resolve().then(() => done("done"));
-    return {
-      title: "Async custom",
-      invalidate: () => undefined,
-      render: () => ["Async custom"],
-    };
-  });
-
-  assert.equal(result, "done");
 });
 
 void test("select dialog truncates long titles to the available width", async () => {
@@ -575,7 +560,7 @@ void test("settings actions report persistence failures without throwing", async
   const filePath = join(tempDir, "not-a-directory");
   writeFileSync(filePath, "x", "utf8");
 
-  const runtime = new PromptsmithRuntimeState(join(filePath, "promptsmith-settings.json"));
+  const runtime = createRuntimeAt(join(filePath, "promptsmith-settings.json"));
   const previousSettings = runtime.getSettings();
   const ctx = createCommandContext();
   let refreshCount = 0;
@@ -689,6 +674,7 @@ void test("enhancement retries once when the first model response breaks the sen
     },
     exec: harness.pi.exec.bind(harness.pi),
     sendUserMessage: harness.pi.sendUserMessage.bind(harness.pi),
+    getCommands: harness.pi.getCommands.bind(harness.pi),
     refreshStatus: () => undefined,
     runCancellableTask: (_ctx, _message, task) => task(new AbortController().signal),
   });

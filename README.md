@@ -57,10 +57,19 @@ Promptsmith looks at:
 - the selected model family / routing rules
 - optional context settings, if enabled
 
-Supported target families:
+Supported target families, each with rules taken from its vendor's current prompting guide:
 
-- `gpt`
-- `claude`
+- `gpt`: OpenAI's guidance for GPT-5.6 and GPT-6. Outcome first, success criteria, stop rules and decision rules instead of step lists, lean wording.
+- `claude`: Anthropic's best practices for Claude 5 models. Explicit scope (Claude follows instructions literally), XML tags around pasted logs and code with the request after them, constraints phrased as what to do, with their reason.
+- `gemini`: Google's prompt design strategies for Gemini 3 and 4. A direct goal sentence, constraints and output format first, long material next, the specific ask last, one structure style.
+
+For every family, the rewrite keeps your intent, paths, commands and quoted text, says whether the agent should report or make changes, names how to verify the work, and drops shouted rules (ALL CAPS, "CRITICAL"), which current models over-apply. The rewrite strength setting changes how much it restructures: `light` keeps your wording, `strong` rebuilds the prompt.
+
+### Slash commands in the draft
+
+When the draft starts with a skill or prompt template, such as `/skill:review check the auth flow`, Promptsmith keeps `/skill:review` as written and rewrites only the text after it. The enhancer is told which command the text belongs to, so it does not repeat what the skill already says.
+
+Promptsmith does not rewrite drafts that start with an extension command (for example `/promptsmith mode plain`), because code reads those arguments, not a model. It also leaves prompt templates alone when they read arguments by position (`$1`, `${@:2}`), since a rewrite would shift them. Anything else that starts with `/`, such as a path, is rewritten as ordinary text. With auto-send on, the kept command is sent so that pi expands it, as if you had submitted it yourself.
 
 ## Rewrite modes
 
@@ -183,20 +192,21 @@ Inside the interactive settings and model pickers:
 - the keyboard shortcut row lets you turn the shortcut on or off, remap it, or reset it to `Alt+P`
 - you can toggle auto-send if you want Promptsmith to submit the refined prompt immediately after rewriting
 - if auto-send is on, you can choose whether a busy Pi session gets the refined prompt as a steer message or a follow-up
+- auto-send leaves the refined prompt in the editor when pi cannot take it: no model selected, no usable credentials, the session is compacting, or the reviewed text now starts with an extension command or positional template
 - when remapping, press the new key combo directly; `Esc` cancels and `Backspace` resets to default
 
 Quick config:
 
 - `/promptsmith enable`
 - `/promptsmith disable`
-- `/promptsmith family auto|gpt|claude`
+- `/promptsmith family auto|gpt|claude|gemini`
 - `/promptsmith mode auto|plain|execution-contract`
 - `/promptsmith enhancer-model active`
 - `/promptsmith enhancer-model fixed <provider>/<id>`
-- `/promptsmith enhancer-model family-linked <gpt-provider>/<gpt-id> <claude-provider>/<claude-id>`
-- `/promptsmith map active <gpt|claude>`
-- `/promptsmith map set <provider>/<id> <gpt|claude>`
-- `/promptsmith map add <pattern> <gpt|claude>`
+- `/promptsmith enhancer-model family-linked <gpt-provider>/<gpt-id> <claude-provider>/<claude-id> [<gemini-provider>/<gemini-id>]`
+- `/promptsmith map active <gpt|claude|gemini>`
+- `/promptsmith map set <provider>/<id> <gpt|claude|gemini>`
+- `/promptsmith map add <pattern> <gpt|claude|gemini>`
 - `/promptsmith map remove <pattern>`
 - `/promptsmith conversation on|off`
 - `/promptsmith project-metadata on|off`
@@ -279,17 +289,22 @@ Target-family routing order:
 4. built-in defaults
 5. fallback family
 
-Built-in defaults include:
+Built-in defaults match the model name first, so gateways and clouds that serve several vendors (OpenRouter, Bedrock, Vertex, GitHub Copilot) route each model by what it is:
 
-- OpenAI GPT / o-series → `gpt`, also through gateways and Bedrock (`openai/gpt-5` on OpenRouter)
-- Anthropic Claude → `claude`, also through gateways and Bedrock (`anthropic/claude-*` on OpenRouter, `us.anthropic.claude-*` on Bedrock)
-- Moonshot / Kimi-style identifiers → `claude`
+- `gpt*` and o-series names → `gpt` (`openai/gpt-6.2-sol` on OpenRouter, `gpt-5.6-sol` on Codex)
+- `claude*` and `kimi*` names → `claude` (`anthropic/claude-*` on OpenRouter, `us.anthropic.claude-*` on Bedrock, `claude-*` on Vertex)
+- `gemini*` and `gemma*` names → `gemini`
+- otherwise the provider decides: `openai`, `openai-codex` → `gpt`; `anthropic`, `moonshotai`, `moonshotai-cn`, `kimi-coding` → `claude`; `google`, `google-vertex` → `gemini`
+
+The fallback family for unmatched models is `gpt` or `claude`.
+
+Going back to Promptsmith 0.4 after choosing Gemini settings: 0.4 ignores a `gemini` target family, Gemini routing overrides and the Gemini enhancer model, and drops them from the settings file the next time it saves a change.
 
 Enhancer model execution is configured separately:
 
 - `active`
 - `fixed`
-- `family-linked`
+- `family-linked`: one model per family. GPT and Claude models are required; the Gemini model is optional, and without it Gemini-style rewrites use the fallback family's model. Setups saved by 0.4, when Gemini models routed to the fallback family, keep working unchanged.
 
 ## Safety guarantees
 
@@ -302,6 +317,7 @@ Promptsmith keeps a few important guarantees:
 - only one enhancement runs at a time
 - output must contain exactly one sentinel block
 - invalid model-output failures say whether the model missed the sentinel, emitted multiple blocks, added extra text, or returned an empty block
+- a model that returns its answer only in the reasoning channel is accepted when that reasoning is exactly one sentinel block; failure previews name the stop reason (for example `length` or `toolUse`) and note a thinking-only reply
 - enhancer calls go through Pi's model registry, so API keys, OAuth logins, `models.json` headers, custom providers and virtual models work as they do in the main session
 - provider errors (missing credentials, rate limits, outages) are reported directly instead of as output-format failures, and are not retried
 - a bad first model response is retried once with a stricter format reminder before Promptsmith fails closed

@@ -258,6 +258,7 @@ class CompactSelectDialog implements Component, Focusable {
     this.requestRender();
   }
 
+  // pi-tui's getSelectPageIndex() stops at the first and last page; this dialog wraps around.
   private movePage(delta: number): void {
     const pageCount = this.getPageCount();
     if (pageCount <= 1) {

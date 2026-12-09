@@ -8,6 +8,9 @@
     "prompt-enhancer",
     "prompt-engineering",
     "coding-agent",
+    "gemini",
+    "claude",
+    "gpt",
     "promptsmith",
     "ai"
   ],
@@ -41,7 +44,7 @@
     "lint:fix": "biome check --write .",
     "format": "biome format --write .",
     "format:check": "biome format .",
-    "test": "node --import=tsx --test ./test/*.test.ts",
+    "test": "node --import=tsx --import=./test/isolate-host.ts --test ./test/*.test.ts",
     "smoke-test": "node --import=tsx ./scripts/smoke-test.mjs",
     "check": "pnpm run typecheck && pnpm run lint && pnpm run format:check && pnpm run test && pnpm run smoke-test",
     "release:dry": "release-it --ci --dry-run"
@@ -53,9 +56,9 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.5.15",
-    "@earendil-works/pi-ai": "^1.0.1",
-    "@earendil-works/pi-coding-agent": "^1.0.1",
-    "@earendil-works/pi-tui": "^1.0.1",
+    "@earendil-works/pi-ai": "^1.8.0",
+    "@earendil-works/pi-coding-agent": "^1.8.0",
+    "@earendil-works/pi-tui": "^1.8.0",
     "@release-it/conventional-changelog": "^12.0.2",
     "@types/node": "^24",
     "release-it": "^21.1.0",

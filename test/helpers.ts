@@ -8,30 +8,31 @@ import {
   type ExtensionCommandContext,
   type ExtensionContext,
   type SessionEntry,
+  type SlashCommandInfo,
 } from "@earendil-works/pi-coding-agent";
 import { matchesKey } from "@earendil-works/pi-tui";
 import { DEFAULT_SETTINGS, SENTINEL_CLOSE, SENTINEL_OPEN } from "../src/constants.js";
 import { PromptsmithRuntimeState } from "../src/state.js";
 import { type PromptsmithSettings } from "../src/types.js";
 
-export interface MockPiHarness {
+interface MockPiHarness {
   pi: ExtensionAPI;
   commands: Map<string, { handler: (args: string, ctx: ExtensionCommandContext) => Promise<void> }>;
   shortcuts: Map<string, { handler: (ctx: ExtensionContext) => Promise<void> | void }>;
   events: Map<string, ((event: unknown, ctx: ExtensionContext) => unknown)[]>;
   userMessages: {
     content: string;
-    options: { deliverAs?: "steer" | "followUp" } | undefined;
+    options: { deliverAs?: "steer" | "followUp"; expandPromptTemplates?: boolean } | undefined;
   }[];
 }
 
 type EditorComponentFactory = NonNullable<ReturnType<ExtensionContext["ui"]["getEditorComponent"]>>;
 
-export type EditorComponentHistoryEntry =
+type EditorComponentHistoryEntry =
   | { kind: "set"; factory: EditorComponentFactory }
   | { kind: "clear" };
 
-export interface MockUiState {
+interface MockUiState {
   notifications: { message: string; type: "info" | "warning" | "error" | undefined }[];
   status: Map<string, string | undefined>;
   editorText: string;
@@ -138,7 +139,11 @@ export function createMockKeybindings(overrides?: MockKeybindingsConfig) {
   };
 }
 
-export function createMockPi(): MockPiHarness {
+export function createMockPi(
+  options: {
+    otherCommands?: (Pick<SlashCommandInfo, "name" | "source"> & Partial<SlashCommandInfo>)[];
+  } = {}
+): MockPiHarness {
   const commands = new Map<
     string,
     { handler: (args: string, ctx: ExtensionCommandContext) => Promise<void> }
@@ -147,7 +152,7 @@ export function createMockPi(): MockPiHarness {
   const events = new Map<string, ((event: unknown, ctx: ExtensionContext) => unknown)[]>();
   const userMessages: {
     content: string;
-    options: { deliverAs?: "steer" | "followUp" } | undefined;
+    options: { deliverAs?: "steer" | "followUp"; expandPromptTemplates?: boolean } | undefined;
   }[] = [];
 
   const pi = {
@@ -172,11 +177,17 @@ export function createMockPi(): MockPiHarness {
       content: string,
       options?: {
         deliverAs?: "steer" | "followUp";
+        expandPromptTemplates?: boolean;
       }
     ) => {
       userMessages.push({ content, options });
     },
-    exec: () => Promise.resolve({ stdout: "", stderr: "", code: 0, killed: false }),
+    exec: () =>
+      Promise.resolve({ stdout: "", stderr: "", code: 0, killed: false, truncated: false }),
+    getCommands: () => [
+      ...[...commands.keys()].map((name) => ({ name, source: "extension" })),
+      ...(options.otherCommands ?? []),
+    ],
   } as unknown as ExtensionAPI;
 
   return { pi, commands, shortcuts, events, userMessages };
@@ -186,10 +197,21 @@ export function createMockPi(): MockPiHarness {
 export function createRuntimeState(options?: {
   defaultShortcutReservedAction?: string;
 }): PromptsmithRuntimeState {
-  return new PromptsmithRuntimeState(
+  return createRuntimeAt(
     join(mkdtempSync(join(tmpdir(), "promptsmith-test-state-")), "promptsmith-settings.json"),
-    () => options?.defaultShortcutReservedAction
+    options
   );
+}
+
+export function createRuntimeAt(
+  settingsPath: string,
+  options?: { defaultShortcutReservedAction?: string; legacySettingsPath?: string }
+): PromptsmithRuntimeState {
+  return new PromptsmithRuntimeState({
+    settingsPath,
+    ...(options?.legacySettingsPath ? { legacySettingsPath: options.legacySettingsPath } : {}),
+    resolveDefaultShortcutReservedAction: () => options?.defaultShortcutReservedAction,
+  });
 }
 
 export function createPersistedRuntimeState(
@@ -477,19 +499,6 @@ export function createAssistantResponse(text: string): AssistantMessage {
 
 export function createCompleteResponse(prompt: string): AssistantMessage {
   return createAssistantResponse(`${SENTINEL_OPEN}${prompt}${SENTINEL_CLOSE}`);
-}
-
-export function createRunTaskStub(result: string | null) {
-  return (
-    _ctx: ExtensionContext,
-    _message: string,
-    task: (signal: AbortSignal) => Promise<string | null>
-  ): Promise<string | null> => {
-    if (result !== "__RUN_TASK__") {
-      return Promise.resolve(result);
-    }
-    return task(new AbortController().signal);
-  };
 }
 
 // Test entries are created without parents; chain them into one branch.

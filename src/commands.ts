@@ -1,5 +1,5 @@
 import { type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { HELP_LINES } from "./constants.js";
+import { FAMILY_LINKED_USAGE, HELP_LINES, MAP_USAGE, SUBCOMMAND_NAMES } from "./constants.js";
 import { type EnhancementServices, enhanceEditorDraft } from "./enhance.js";
 import {
   setActiveEnhancerModelMode,
@@ -14,7 +14,9 @@ import {
 } from "./overrides.js";
 import { type PromptsmithRuntimeState } from "./state.js";
 import {
+  isPromptsmithFamily,
   type ParsedPromptsmithCommand,
+  PROMPTSMITH_FAMILIES,
   type PromptsmithFamily,
   type PromptsmithRewriteMode,
   type PromptsmithSettings,
@@ -179,30 +181,8 @@ export function parsePromptsmithCommand(rawArgs: string): ParsedPromptsmithComma
 export function getPromptsmithArgumentCompletions(
   prefix: string
 ): { value: string; label: string }[] | null {
-  const options = [
-    "status",
-    "settings",
-    "undo",
-    "reset-settings",
-    "enable",
-    "disable",
-    "family",
-    "mode",
-    "enhancer-model",
-    "map",
-    "conversation",
-    "project-metadata",
-    "status-bar",
-    "strength",
-    "preview",
-    "auto-send",
-    "auto-send-when-busy",
-    "preserve-code",
-    "timeout",
-    "help",
-  ];
   const loweredPrefix = prefix.toLowerCase();
-  const matches = options.filter((option) => option.startsWith(loweredPrefix));
+  const matches = SUBCOMMAND_NAMES.filter((option) => option.startsWith(loweredPrefix));
   return matches.length > 0 ? matches.map((value) => ({ value, label: value })) : null;
 }
 
@@ -238,8 +218,8 @@ function handleFamilyCommand(
   services: CommandServices
 ): void {
   const family = command.args[0];
-  if (family !== "auto" && family !== "gpt" && family !== "claude") {
-    throw new Error("Usage: /promptsmith family auto|gpt|claude");
+  if (family !== "auto" && !isPromptsmithFamily(family)) {
+    throw new Error(`Usage: /promptsmith family auto|${PROMPTSMITH_FAMILIES.join("|")}`);
   }
 
   persistSettings(
@@ -307,22 +287,23 @@ function handleEnhancerModelCommand(
     case "family-linked": {
       const gptModel = parseModelRef(command.args[1] ?? "");
       const claudeModel = parseModelRef(command.args[2] ?? "");
-      if (!gptModel || !claudeModel) {
-        throw new Error(
-          "Usage: /promptsmith enhancer-model family-linked <gpt-provider>/<gpt-id> <claude-provider>/<claude-id>"
-        );
+      const geminiArg = command.args[3];
+      const geminiModel = geminiArg === undefined ? undefined : parseModelRef(geminiArg);
+      if (!gptModel || !claudeModel || (geminiArg !== undefined && !geminiModel)) {
+        throw new Error(`Usage: /promptsmith ${FAMILY_LINKED_USAGE}`);
       }
-      const next = setFamilyEnhancerModel(
+      const linked = setFamilyEnhancerModel(
         setFamilyEnhancerModel(settings, "gpt", gptModel),
         "claude",
         claudeModel
       );
+      const next = geminiModel ? setFamilyEnhancerModel(linked, "gemini", geminiModel) : linked;
       persistSettings(ctx, runtime, services, next, "Family-linked enhancer models updated.");
       return;
     }
     default:
       throw new Error(
-        "Usage: /promptsmith enhancer-model active|fixed <provider>/<id>|family-linked <gpt-provider>/<gpt-id> <claude-provider>/<claude-id>"
+        `Usage: /promptsmith enhancer-model active | enhancer-model fixed <provider>/<id> | ${FAMILY_LINKED_USAGE}`
       );
   }
 }
@@ -340,7 +321,7 @@ function handleMapCommand(
     case "active": {
       const family = parseFamily(command.args[1]);
       if (!family) {
-        throw new Error("Usage: /promptsmith map active <gpt|claude>");
+        throw new Error(`Usage: /promptsmith ${MAP_USAGE.active}`);
       }
       if (!ctx.model) {
         throw new Error("Promptsmith needs an active model for /promptsmith map active <family>.");
@@ -363,7 +344,7 @@ function handleMapCommand(
       const modelRef = parseModelRef(command.args[1] ?? "");
       const family = parseFamily(command.args[2]);
       if (!modelRef || !family) {
-        throw new Error("Usage: /promptsmith map set <provider>/<id> <gpt|claude>");
+        throw new Error(`Usage: /promptsmith ${MAP_USAGE.set}`);
       }
       const next = upsertExactModelOverride(settings, modelRef, family);
       persistSettings(
@@ -379,7 +360,7 @@ function handleMapCommand(
       const pattern = command.args[1]?.trim();
       const family = parseFamily(command.args[2]);
       if (!pattern || !family) {
-        throw new Error("Usage: /promptsmith map add <pattern> <gpt|claude>");
+        throw new Error(`Usage: /promptsmith ${MAP_USAGE.add}`);
       }
       const next = upsertFamilyOverride(settings, pattern, family);
       persistSettings(ctx, runtime, services, next, `Pattern ${pattern} now routes to ${family}.`);
@@ -478,7 +459,7 @@ function handleTimeoutCommand(
 }
 
 function parseFamily(value: string | undefined): PromptsmithFamily | undefined {
-  return value === "gpt" || value === "claude" ? value : undefined;
+  return isPromptsmithFamily(value) ? value : undefined;
 }
 
 function parseRewriteMode(value: string | undefined): PromptsmithRewriteMode | undefined {

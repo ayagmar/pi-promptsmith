@@ -73,6 +73,7 @@ export async function buildPromptContext(
 
   return {
     draft,
+    ...(options.slashCommand ? { slashCommand: options.slashCommand } : {}),
     ...(activeModel ? { activeModel: { provider: activeModel.provider, id: activeModel.id } } : {}),
     targetFamily,
     rewriteStrength: settings.rewriteStrength,
