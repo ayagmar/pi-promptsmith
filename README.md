@@ -302,6 +302,7 @@ Promptsmith keeps a few important guarantees:
 - only one enhancement runs at a time
 - output must contain exactly one sentinel block
 - invalid model-output failures say whether the model missed the sentinel, emitted multiple blocks, added extra text, or returned an empty block
+- a model that returns its answer only in the reasoning channel is accepted when that reasoning is exactly one sentinel block; failure previews name the stop reason (for example `length` or `toolUse`) and note a thinking-only reply
 - enhancer calls go through Pi's model registry, so API keys, OAuth logins, `models.json` headers, custom providers and virtual models work as they do in the main session
 - provider errors (missing credentials, rate limits, outages) are reported directly instead of as output-format failures, and are not retried
 - a bad first model response is retried once with a stricter format reminder before Promptsmith fails closed

@@ -295,10 +295,8 @@ async function generateEnhancedPrompt(
       return null;
     }
 
-    const primaryText = extractTextResponse(primaryResponse);
-
     try {
-      return parseEnhancedPrompt(primaryText);
+      return parseEnhancedResponse(primaryResponse);
     } catch (error) {
       if (!isInvalidModelOutputError(error)) {
         throw error;
@@ -319,10 +317,8 @@ async function generateEnhancedPrompt(
         return null;
       }
 
-      const retryText = extractTextResponse(retryResponse);
-
       try {
-        const parsed = parseEnhancedPrompt(retryText);
+        const parsed = parseEnhancedResponse(retryResponse);
         tracker.recoveredAfterRetry = true;
         return parsed;
       } catch (retryError) {
@@ -335,9 +331,9 @@ async function generateEnhancedPrompt(
           buildInvalidModelOutputFailureMessage(
             preparation.enhancerModel.label,
             error,
-            primaryText,
+            primaryResponse,
             retryError,
-            retryText,
+            retryResponse,
             primaryResponse.stopReason === "length" || retryResponse.stopReason === "length"
               ? getOutputTokenLimit(preparation.enhancerModel.model)
               : undefined
@@ -575,9 +571,9 @@ function buildInvalidModelOutputFailureSummary(
 function buildInvalidModelOutputFailureMessage(
   enhancerModelLabel: string,
   primaryError: PromptsmithInvalidModelOutputError,
-  primaryText: string,
+  primaryResponse: AssistantMessage,
   retryError: PromptsmithInvalidModelOutputError,
-  retryText: string,
+  retryResponse: AssistantMessage,
   outputLimitHit: number | undefined
 ): string {
   return [
@@ -588,19 +584,26 @@ function buildInvalidModelOutputFailureMessage(
       ? [`The response stopped at the ${outputLimitHit}-token output limit (stop reason: length).`]
       : []),
     `Expected exactly one sentinel block: ${buildSentinelReminder()}`,
-    `Primary response preview: ${formatModelOutputPreview(primaryText)}`,
-    `Retry response preview: ${formatModelOutputPreview(retryText)}`,
+    `Primary response preview: ${formatResponsePreview(primaryResponse)}`,
+    `Retry response preview: ${formatResponsePreview(retryResponse)}`,
     "Try /promptsmith status to inspect the current enhancer configuration or switch to a more format-reliable enhancer model.",
   ].join("\n");
 }
 
-function formatModelOutputPreview(text: string, maxLength = 220): string {
-  const normalized = text.replace(/\s+/g, " ").trim();
+function formatResponsePreview(response: AssistantMessage, maxLength = 220): string {
+  const normalized = extractTextResponse(response).replace(/\s+/g, " ").trim();
+  const notes = [
+    ...(response.stopReason !== "stop" ? [`stop reason: ${response.stopReason}`] : []),
+    ...(!normalized && extractThinkingResponse(response) ? ["thinking only"] : []),
+  ];
+  const suffix = notes.length > 0 ? ` (${notes.join("; ")})` : "";
   if (!normalized) {
-    return "<empty response>";
+    return `<empty response>${suffix}`;
   }
 
-  return normalized.length <= maxLength ? normalized : `${normalized.slice(0, maxLength - 1)}…`;
+  const preview =
+    normalized.length <= maxLength ? normalized : `${normalized.slice(0, maxLength - 1)}…`;
+  return `${preview}${suffix}`;
 }
 
 /**
@@ -622,8 +625,38 @@ async function previewEnhancedPrompt(
   return ctx.ui.editor("Review enhanced prompt", enhancedPrompt);
 }
 
+/**
+ * Some reasoning models served through OpenAI-compatible gateways put the whole
+ * answer in the reasoning channel and return no text. Accept the thinking only
+ * when it is exactly one sentinel block, so draft attempts never leak through.
+ */
+function parseEnhancedResponse(response: AssistantMessage): string {
+  const text = extractTextResponse(response);
+  try {
+    return parseEnhancedPrompt(text);
+  } catch (error) {
+    const thinking = text ? "" : extractThinkingResponse(response);
+    if (!thinking || !isInvalidModelOutputError(error)) {
+      throw error;
+    }
+    try {
+      return parseEnhancedPrompt(thinking);
+    } catch {
+      // The model returned no text; report that rather than how its reasoning was shaped.
+      throw error;
+    }
+  }
+}
+
 function extractTextResponse(response: AssistantMessage): string {
   return contentText(response.content).trim();
+}
+
+function extractThinkingResponse(response: AssistantMessage): string {
+  return response.content
+    .flatMap((part) => (part.type === "thinking" && part.redacted !== true ? [part.thinking] : []))
+    .join("\n")
+    .trim();
 }
 
 function waitForAbort<T>(signal: AbortSignal, value: T): Promise<T> {

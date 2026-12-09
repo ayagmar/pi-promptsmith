@@ -347,7 +347,13 @@ void test("literal paste-marker text is enhanced as written, without reading the
     },
     exec: (command) => {
       execCalls.push(command);
-      return Promise.resolve({ stdout: "unrelated clipboard", stderr: "", code: 0, killed: false, truncated: false });
+      return Promise.resolve({
+        stdout: "unrelated clipboard",
+        stderr: "",
+        code: 0,
+        killed: false,
+        truncated: false,
+      });
     },
     sendUserMessage: () => undefined,
     refreshStatus: () => undefined,
@@ -774,6 +780,44 @@ void test("thinking-only sentinel responses can still enhance the draft", async 
 
   assert.equal(ctx.uiState.editorText, "Recovered from thinking-only content");
   assert.match(ctx.uiState.notifications.at(-1)?.message ?? "", /enhanced the current draft/i);
+});
+
+void test("tool-call responses are retried once and report their stop reason", async () => {
+  const runtime = createRuntimeState();
+  const harness = createMockPi();
+  const ctx = createCommandContext({ model: createModel(), editorText: "original draft" });
+  let callCount = 0;
+
+  await handlePromptsmithCommand(
+    "",
+    ctx,
+    runtime,
+    createServices(harness, () => {
+      callCount += 1;
+      return Promise.resolve({
+        ...createAssistantResponse(""),
+        content: [
+          {
+            type: "thinking" as const,
+            thinking:
+              "I should read the repo first. <promptsmith-enhanced-prompt>x</promptsmith-enhanced-prompt>",
+          },
+          {
+            type: "toolCall" as const,
+            id: "call_1",
+            name: "read",
+            arguments: { path: "README.md" },
+          },
+        ],
+        stopReason: "toolUse" as const,
+      });
+    })
+  );
+
+  const message = ctx.uiState.notifications.at(-1)?.message ?? "";
+  assert.equal(callCount, 2);
+  assert.equal(ctx.uiState.editorText, "original draft");
+  assert.match(message, /<empty response> \(stop reason: toolUse; thinking only\)/);
 });
 
 void test("provider stop errors are reported instead of sentinel failures", async () => {
