@@ -17,7 +17,9 @@ export function buildRewriteInstructions(context: PromptsmithContextPayload): st
       : []),
     // Intent guidance adds checks and reports, which a light rewrite leaves out.
     ...(context.effectiveRewriteMode === "execution-contract" && context.rewriteStrength !== "light"
-      ? [describeIntent(context.intent)]
+      ? [
+          `${describeIntent(context.intent)} This task type is guessed from keywords: where the draft asks for something else, such as edits in a review or only an answer to a question, follow the draft.`,
+        ]
       : context.intent === "explain"
         ? ["The user wants an explanation: keep the prompt a question to answer, not a task plan."]
         : []),
@@ -33,7 +35,7 @@ function describeMode(mode: PromptsmithEffectiveRewriteMode): string {
 function describeStrength(strength: PromptsmithRewriteStrength): string {
   switch (strength) {
     case "light":
-      return "Rewrite strength is light: fix ambiguity, missing scope and ordering, and keep the user's wording and length close to the draft. Add nothing the draft does not ask for: no sections, verification steps or reporting requirements, even in a task contract.";
+      return "Rewrite strength is light: fix ambiguity, missing scope and ordering, and keep the user's wording and length close to the draft. Add nothing the draft does not ask for: no sections, verification steps or reporting requirements, even in a task contract. This limit wins over the mode description and the target model guidance.";
     case "balanced":
       return "Rewrite strength is balanced: restructure where it helps, and for changes add the success criteria and the checks to run that the task implies, keeping the prompt as short as the task allows.";
     case "strong":
