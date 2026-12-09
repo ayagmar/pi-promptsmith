@@ -192,6 +192,7 @@ Inside the interactive settings and model pickers:
 - the keyboard shortcut row lets you turn the shortcut on or off, remap it, or reset it to `Alt+P`
 - you can toggle auto-send if you want Promptsmith to submit the refined prompt immediately after rewriting
 - if auto-send is on, you can choose whether a busy Pi session gets the refined prompt as a steer message or a follow-up
+- auto-send leaves the refined prompt in the editor when pi cannot take it: no model selected, no usable credentials, the session is compacting, or the reviewed text now starts with an extension command or positional template
 - when remapping, press the new key combo directly; `Esc` cancels and `Backspace` resets to default
 
 Quick config:

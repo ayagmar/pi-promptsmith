@@ -566,8 +566,16 @@ async function sendEnhancedPromptIfConfigured(
   // only enabled when the final (possibly edited) text leads with a skill or template.
   // pi's own editor trims what it submits; command expansion needs the leading "/".
   const submitted = finalText.trim();
-  const expandPromptTemplates =
-    splitDraftCommand(submitted, services.getCommands()).kind === "command-arguments";
+  const finalSplit = splitDraftCommand(submitted, services.getCommands());
+  if (finalSplit.kind === "refused") {
+    // Sent without expansion pi would hand the model the literal command;
+    // with it, the edited arguments could run an extension command.
+    return {
+      sent: false,
+      error: `Promptsmith left the refined prompt in the editor because it now starts with /${finalSplit.name}; submit it yourself.`,
+    };
+  }
+  const expandPromptTemplates = finalSplit.kind === "command-arguments";
   try {
     services.sendUserMessage(submitted, {
       expandPromptTemplates,
@@ -592,7 +600,13 @@ async function findAutoSendBlocker(ctx: ExtensionContext): Promise<string | unde
     return "no Pi model is selected to send it to.";
   }
 
-  // While pi is busy the prompt is queued before pi checks auth.
+  // Busy without an agent run means compaction or a branch summary, during which
+  // pi rejects prompts instead of queueing them.
+  if (!ctx.isIdle() && ctx.signal === undefined) {
+    return "pi is compacting the session; submit it when compaction finishes.";
+  }
+
+  // While an agent run is active the prompt is queued before pi checks auth.
   if (!ctx.isIdle() || ctx.modelRegistry.hasConfiguredAuth(model)) {
     return undefined;
   }

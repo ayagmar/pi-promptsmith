@@ -629,6 +629,31 @@ void test("auto-send uses the reviewed prompt when preview mode is on", async ()
   ]);
 });
 
+void test("auto-send leaves a reviewed prompt that now starts with an extension command", async () => {
+  const runtime = createRuntimeState();
+  const harness = createMockPi({ otherCommands: [{ name: "deploy", source: "extension" }] });
+  const ctx = createCommandContext({
+    model: createModel(),
+    editorText: "draft",
+    editorResponse: "/deploy prod",
+  });
+  runtime.replaceSettings({
+    ...runtime.getSettings(),
+    previewBeforeReplace: true,
+    autoSendEnhancedPrompt: true,
+  });
+
+  await handlePromptsmithCommand(
+    "",
+    ctx,
+    runtime,
+    createServices(harness, () => Promise.resolve(createCompleteResponse("Enhanced prompt")))
+  );
+
+  assert.equal(ctx.uiState.editorText, "/deploy prod");
+  assert.deepEqual(harness.userMessages, []);
+});
+
 void test("auto-send uses follow-up delivery when configured and Pi is busy", async () => {
   const runtime = createRuntimeState();
   const harness = createMockPi();
@@ -636,7 +661,8 @@ void test("auto-send uses follow-up delivery when configured and Pi is busy", as
     model: createModel(),
     editorText: "draft",
   });
-  Object.assign(ctx, { isIdle: () => false });
+  // An agent run is active: pi exposes its abort signal.
+  Object.assign(ctx, { isIdle: () => false, signal: new AbortController().signal });
 
   runtime.replaceSettings({
     ...runtime.getSettings(),
@@ -658,6 +684,26 @@ void test("auto-send uses follow-up delivery when configured and Pi is busy", as
       options: { expandPromptTemplates: false, deliverAs: "followUp" },
     },
   ]);
+});
+
+void test("auto-send keeps the refined prompt while pi compacts, which rejects prompts", async () => {
+  const runtime = createRuntimeState();
+  const harness = createMockPi();
+  const ctx = createCommandContext({ model: createModel(), editorText: "draft" });
+  // Busy with no agent run: compaction or a branch summary.
+  Object.assign(ctx, { isIdle: () => false, signal: undefined });
+  runtime.replaceSettings({ ...runtime.getSettings(), autoSendEnhancedPrompt: true });
+
+  await handlePromptsmithCommand(
+    "",
+    ctx,
+    runtime,
+    createServices(harness, () => Promise.resolve(createCompleteResponse("Enhanced prompt")))
+  );
+
+  assert.equal(ctx.uiState.editorText, "Enhanced prompt");
+  assert.deepEqual(harness.userMessages, []);
+  assert.match(ctx.uiState.notifications.at(-1)?.message ?? "", /compacting/);
 });
 
 void test("auto-send leaves an empty reviewed prompt in the editor", async () => {
