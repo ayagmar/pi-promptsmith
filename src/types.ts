@@ -85,8 +85,16 @@ export interface ProjectMetadata {
   gitBranch?: string;
 }
 
+/** A skill or prompt template that leads the draft; the draft is its argument text. */
+export interface PromptsmithSlashCommand {
+  name: string;
+  kind: "skill" | "prompt template";
+  description?: string;
+}
+
 export interface PromptsmithContextPayload {
   draft: string;
+  slashCommand?: PromptsmithSlashCommand;
   activeModel?: ModelRef;
   targetFamily: PromptsmithFamily;
   rewriteStrength: PromptsmithRewriteStrength;
@@ -144,6 +152,7 @@ export interface ParsedPromptsmithCommand {
 export interface BuildPromptContextOptions {
   ctx: ExtensionContext;
   draft: string;
+  slashCommand?: PromptsmithSlashCommand;
   settings: PromptsmithSettings;
   activeModel: Model<Api> | undefined;
   targetFamily: PromptsmithFamily;

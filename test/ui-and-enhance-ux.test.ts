@@ -689,6 +689,7 @@ void test("enhancement retries once when the first model response breaks the sen
     },
     exec: harness.pi.exec.bind(harness.pi),
     sendUserMessage: harness.pi.sendUserMessage.bind(harness.pi),
+    getCommands: harness.pi.getCommands.bind(harness.pi),
     refreshStatus: () => undefined,
     runCancellableTask: (_ctx, _message, task) => task(new AbortController().signal),
   });

@@ -26,6 +26,7 @@ import {
   type PromptsmithInvalidModelOutputError,
   parseEnhancedPrompt,
 } from "./parser.js";
+import { type DraftCommandSplit, splitDraftCommand } from "./slash-command.js";
 import { type PromptsmithRuntimeState } from "./state.js";
 import { buildClaudeStrategyRequest } from "./strategies/claude.js";
 import { buildGptStrategyRequest } from "./strategies/gpt.js";
@@ -63,6 +64,7 @@ export interface EnhancementServices {
   completeFn: CompleteFn;
   exec: ExtensionAPI["exec"];
   sendUserMessage: ExtensionAPI["sendUserMessage"];
+  getCommands: ExtensionAPI["getCommands"];
   refreshStatus: (ctx: ExtensionContext) => void;
   enhancementTimeoutMs?: number;
   runCancellableTask: (
@@ -94,6 +96,15 @@ export async function enhanceEditorDraft(
   // Pi expands paste markers here, as it does when the prompt is submitted.
   const draft = ctx.ui.getEditorText();
   requireNonEmptyDraft(draft);
+  const split = splitDraftCommand(draft, services.getCommands());
+  if (split.kind === "extension-command") {
+    throw new Error(
+      `Promptsmith does not rewrite /${split.name}: its arguments go to an extension command, not to the model.`
+    );
+  }
+  if (split.kind === "command-arguments" && !split.body.trim()) {
+    throw new Error(`Add the request after /${split.command.name} for Promptsmith to enhance.`);
+  }
 
   if (!runtime.tryStartEnhancement()) {
     throw new Error("Promptsmith is already enhancing the editor draft.");
@@ -110,7 +121,7 @@ export async function enhanceEditorDraft(
   };
 
   try {
-    preparation = await prepareEnhancement(ctx, settings, draft, services);
+    preparation = await prepareEnhancement(ctx, settings, draft, split, services);
     const prepared = preparation;
 
     runtime.rememberDraftResolution({
@@ -137,9 +148,10 @@ export async function enhanceEditorDraft(
       return;
     }
 
+    const enhanced = split.kind === "command-arguments" ? `${split.prefix}${outcome}` : outcome;
     const finalText = settings.previewBeforeReplace
-      ? await previewEnhancedPrompt(ctx, outcome)
-      : outcome;
+      ? await previewEnhancedPrompt(ctx, enhanced)
+      : enhanced;
 
     if (finalText === undefined) {
       attempt = buildEnhancementAttempt(prepared, tracker, "cancelled");
@@ -201,6 +213,7 @@ async function prepareEnhancement(
   ctx: ExtensionContext,
   settings: PromptsmithSettings,
   draft: string,
+  split: DraftCommandSplit,
   services: Pick<EnhancementServices, "exec">
 ): Promise<EnhancementPreparation> {
   const resolvedTargetFamily = resolveTargetFamily(settings, ctx.model);
@@ -212,7 +225,9 @@ async function prepareEnhancement(
   );
   const promptContext = await buildPromptContext({
     ctx,
-    draft,
+    ...(split.kind === "command-arguments"
+      ? { draft: split.body, slashCommand: split.command }
+      : { draft }),
     settings,
     activeModel: ctx.model,
     targetFamily: resolvedTargetFamily.family,

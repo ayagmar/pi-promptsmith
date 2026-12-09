@@ -85,6 +85,7 @@ export function createPromptsmithExtension(
             completeFn: resolveCompleteFn(ctx),
             exec: pi.exec.bind(pi),
             sendUserMessage: pi.sendUserMessage.bind(pi),
+            getCommands: pi.getCommands.bind(pi),
             refreshStatus,
             runCancellableTask: runEnhancementWithLoader,
             openSettings,
@@ -109,6 +110,7 @@ export function createPromptsmithExtension(
       completeFn: resolveCompleteFn(ctx),
       exec: pi.exec.bind(pi),
       sendUserMessage: pi.sendUserMessage.bind(pi),
+      getCommands: pi.getCommands.bind(pi),
       refreshStatus,
       runCancellableTask: runEnhancementWithLoader,
       openSettings,
@@ -166,6 +168,7 @@ export function createPromptsmithExtension(
         completeFn: resolveCompleteFn(ctx),
         exec: pi.exec.bind(pi),
         sendUserMessage: pi.sendUserMessage.bind(pi),
+        getCommands: pi.getCommands.bind(pi),
         refreshStatus,
         runCancellableTask: runEnhancementWithLoader,
       });

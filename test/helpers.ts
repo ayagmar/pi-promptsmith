@@ -8,6 +8,7 @@ import {
   type ExtensionCommandContext,
   type ExtensionContext,
   type SessionEntry,
+  type SlashCommandInfo,
 } from "@earendil-works/pi-coding-agent";
 import { matchesKey } from "@earendil-works/pi-tui";
 import { DEFAULT_SETTINGS, SENTINEL_CLOSE, SENTINEL_OPEN } from "../src/constants.js";
@@ -138,7 +139,9 @@ export function createMockKeybindings(overrides?: MockKeybindingsConfig) {
   };
 }
 
-export function createMockPi(): MockPiHarness {
+export function createMockPi(
+  options: { otherCommands?: Pick<SlashCommandInfo, "name" | "source" | "description">[] } = {}
+): MockPiHarness {
   const commands = new Map<
     string,
     { handler: (args: string, ctx: ExtensionCommandContext) => Promise<void> }
@@ -178,6 +181,10 @@ export function createMockPi(): MockPiHarness {
     },
     exec: () =>
       Promise.resolve({ stdout: "", stderr: "", code: 0, killed: false, truncated: false }),
+    getCommands: () => [
+      ...[...commands.keys()].map((name) => ({ name, source: "extension" })),
+      ...(options.otherCommands ?? []),
+    ],
   } as unknown as ExtensionAPI;
 
   return { pi, commands, shortcuts, events, userMessages };

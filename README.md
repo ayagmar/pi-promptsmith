@@ -62,6 +62,12 @@ Supported target families:
 - `gpt`
 - `claude`
 
+### Slash commands in the draft
+
+When the draft starts with a skill or prompt template, such as `/skill:review check the auth flow`, Promptsmith keeps `/skill:review` as written and rewrites only the text after it. The enhancer is told which command the text belongs to, so it does not repeat what the skill already says.
+
+Promptsmith does not rewrite drafts that start with an extension command (for example `/promptsmith mode plain`), because code reads those arguments, not a model. Anything else that starts with `/`, such as a path, is rewritten as ordinary text.
+
 ## Rewrite modes
 
 ### `auto` (default)

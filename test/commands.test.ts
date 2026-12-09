@@ -356,6 +356,7 @@ void test("literal paste-marker text is enhanced as written, without reading the
       });
     },
     sendUserMessage: () => undefined,
+    getCommands: () => [],
     refreshStatus: () => undefined,
     runCancellableTask: (_ctx, _message, task) => task(new AbortController().signal),
     openSettings: () => Promise.resolve(),
@@ -364,6 +365,70 @@ void test("literal paste-marker text is enhanced as written, without reading the
   assert.match(requestText, /\[paste #1 \+12 lines\]/);
   assert.doesNotMatch(requestText, /unrelated clipboard/);
   assert.deepEqual(execCalls, []);
+  assert.equal(ctx.uiState.editorText, "Enhanced prompt");
+});
+
+void test("a leading skill or prompt-template command is kept and only its arguments are enhanced", async () => {
+  const harness = createMockPi({
+    otherCommands: [
+      { name: "skill:review", source: "skill", description: "Review code for bugs" },
+      { name: "fixit", source: "prompt" },
+    ],
+  });
+  harness.pi.registerCommand("promptsmith", { handler: () => Promise.resolve() });
+
+  for (const [draft, expected] of [
+    ["/skill:review check the auth flow", "/skill:review Enhanced prompt"],
+    ["/fixit\nthe login page crashes", "/fixit\nEnhanced prompt"],
+  ] as const) {
+    const ctx = createCommandContext({ model: createModel(), editorText: draft });
+    let requestText = "";
+    await handlePromptsmithCommand(
+      "",
+      ctx,
+      createRuntimeState(),
+      createServices(harness, (_model, context) => {
+        const userMessage = context.messages[0];
+        requestText =
+          userMessage?.role === "user" && Array.isArray(userMessage.content)
+            ? userMessage.content.map((part) => (part.type === "text" ? part.text : "")).join("")
+            : "";
+        return Promise.resolve(createCompleteResponse("Enhanced prompt"));
+      })
+    );
+
+    assert.equal(ctx.uiState.editorText, expected);
+    const editorDraft = /<editor_draft>\n([\s\S]*?)\n<\/editor_draft>/.exec(requestText)?.[1];
+    assert.equal(editorDraft, draft.slice(draft.search(/\s/) + 1));
+    assert.match(requestText, /<slash_command>/);
+  }
+
+  // Extension commands parse their arguments in code, and a bare command has nothing to enhance.
+  for (const draft of ["/promptsmith mode plain", "/skill:review   "]) {
+    const ctx = createCommandContext({ model: createModel(), editorText: draft });
+    let called = false;
+    await handlePromptsmithCommand(
+      "",
+      ctx,
+      createRuntimeState(),
+      createServices(harness, () => {
+        called = true;
+        return Promise.resolve(createCompleteResponse("Enhanced prompt"));
+      })
+    );
+    assert.equal(called, false);
+    assert.equal(ctx.uiState.editorText, draft);
+    assert.match(ctx.uiState.notifications.at(-1)?.message ?? "", /\/(promptsmith|skill:review)/);
+  }
+
+  // A path is not a command.
+  const ctx = createCommandContext({ model: createModel(), editorText: "/tmp fills up, fix it" });
+  await handlePromptsmithCommand(
+    "",
+    ctx,
+    createRuntimeState(),
+    createServices(harness, () => Promise.resolve(createCompleteResponse("Enhanced prompt")))
+  );
   assert.equal(ctx.uiState.editorText, "Enhanced prompt");
 });
 
@@ -1234,6 +1299,7 @@ function createServices(
     completeFn,
     exec: harness.pi.exec.bind(harness.pi),
     sendUserMessage: harness.pi.sendUserMessage.bind(harness.pi),
+    getCommands: harness.pi.getCommands.bind(harness.pi),
     refreshStatus: () => undefined,
     runCancellableTask: (_ctx, _message, task) => task(new AbortController().signal),
     ...overrides,
@@ -1249,6 +1315,7 @@ function createShortcutServices(
     completeFn,
     exec: harness.pi.exec.bind(harness.pi),
     sendUserMessage: harness.pi.sendUserMessage.bind(harness.pi),
+    getCommands: harness.pi.getCommands.bind(harness.pi),
     refreshStatus: () => undefined,
     runCancellableTask: (_ctx, _message, task) => task(new AbortController().signal),
     openSettings: () => ctx.ui.select("Promptsmith settings", ["Done"]).then(() => undefined),

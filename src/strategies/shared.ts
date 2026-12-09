@@ -65,6 +65,19 @@ export function buildSharedContextSections(context: PromptsmithContextPayload): 
     sections.push(section("dropped_optional_context", context.droppedContext.join(", ")));
   }
 
+  if (context.slashCommand) {
+    const { name, kind, description } = context.slashCommand;
+    sections.push(
+      section(
+        "slash_command",
+        [
+          `The editor draft is the argument text for the Pi ${kind} /${name}${description ? ` (${description})` : ""}.`,
+          `Pi puts /${name} back in front of your rewrite, so rewrite only the argument text: do not repeat the command or restate what the ${kind} already instructs.`,
+        ].join("\n")
+      )
+    );
+  }
+
   sections.push(section("editor_draft", context.draft));
   return sections.join("\n\n");
 }
