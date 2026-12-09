@@ -31,6 +31,7 @@ import { type PromptsmithRuntimeState } from "./state.js";
 import { buildStrategyRequest } from "./strategies/shared.js";
 import {
   type EnhancementPreparation,
+  type EnhancementRetry,
   type PromptsmithEnhancementAttempt,
   type PromptsmithSettings,
 } from "./types.js";
@@ -73,10 +74,24 @@ export interface EnhancementServices {
   ) => Promise<string | null>;
 }
 
-interface EnhancementAttemptTracker {
-  retryUsed: boolean;
-  recoveredAfterRetry: boolean;
-  failureDetail?: string;
+/**
+ * How a run ended, decided once: the attempt to record and what to do with the editor.
+ * "ready" carries the reviewed text, which has not been applied yet.
+ */
+type EnhancementResult =
+  | { kind: "ready"; finalText: string; attempt: PromptsmithEnhancementAttempt }
+  | { kind: "cancelled"; notice: string; attempt: PromptsmithEnhancementAttempt }
+  | { kind: "failed"; error: unknown; attempt: PromptsmithEnhancementAttempt };
+
+/** A failure whose status-line summary differs from its full message. */
+class EnhancementFailure extends Error {
+  constructor(
+    message: string,
+    readonly summary: string
+  ) {
+    super(message);
+    this.name = "EnhancementFailure";
+  }
 }
 
 export async function enhanceEditorDraft(
@@ -108,25 +123,60 @@ export async function enhanceEditorDraft(
   }
 
   services.refreshStatus(ctx);
+  try {
+    const result = await runEnhancement(ctx, runtime, settings, draft, split, services);
+    if (result.kind !== "ready") {
+      runtime.rememberEnhancementAttempt(result.attempt);
+      restoreEditorDraft(ctx, draft);
+      if (result.kind === "failed") {
+        throw result.error;
+      }
+      ctx.ui.notify(result.notice, "info");
+      return;
+    }
 
-  let attempt: PromptsmithEnhancementAttempt | undefined;
+    let applied: { sent: boolean; error?: string };
+    try {
+      applied = await applyEnhancedPrompt(ctx, settings, result.finalText, services);
+    } catch (error) {
+      runtime.rememberEnhancementAttempt(failedAttempt(result.attempt, error));
+      restoreEditorDraft(ctx, draft);
+      throw error;
+    }
+    runtime.rememberEnhancementAttempt(result.attempt);
+    runtime.undo.store(draft);
+    ctx.ui.notify(buildSuccessMessage(result.attempt.retry, applied.sent), "info");
+    if (applied.error) {
+      ctx.ui.notify(applied.error, "warning");
+    }
+  } finally {
+    runtime.finishEnhancement();
+    services.refreshStatus(ctx);
+  }
+}
+
+async function runEnhancement(
+  ctx: ExtensionContext,
+  runtime: PromptsmithRuntimeState,
+  settings: PromptsmithSettings,
+  draft: string,
+  split: DraftCommandSplit,
+  services: EnhancementServices
+): Promise<EnhancementResult> {
   let preparation: EnhancementPreparation | undefined;
-  let editorUpdated = false;
-  const tracker: EnhancementAttemptTracker = {
-    retryUsed: false,
-    recoveredAfterRetry: false,
-  };
+  let retry: EnhancementRetry = "none";
+  const attempt = (outcome: PromptsmithEnhancementAttempt["outcome"]) =>
+    buildEnhancementAttempt(preparation, retry, outcome);
 
   try {
-    preparation = await prepareEnhancement(ctx, settings, draft, split, services);
-    const prepared = preparation;
-
+    const prepared = await prepareEnhancement(ctx, settings, draft, split, services);
+    preparation = prepared;
     runtime.rememberDraftResolution({
       intent: prepared.promptContext.intent,
       effectiveRewriteMode: prepared.promptContext.effectiveRewriteMode,
     });
 
-    const outcome = await services.runCancellableTask(
+    const enhanced = await services.runCancellableTask(
       ctx,
       `Promptsmith enhancing for ${prepared.resolvedTargetFamily.family} (${prepared.promptContext.effectiveRewriteMode})...`,
       (signal) =>
@@ -135,75 +185,52 @@ export async function enhanceEditorDraft(
           services.completeFn,
           signal,
           services.enhancementTimeoutMs ?? settings.enhancementTimeoutMs,
-          tracker
+          (next) => {
+            retry = next;
+          }
         )
     );
-
-    if (outcome === null) {
-      attempt = buildEnhancementAttempt(prepared, tracker, "cancelled");
-      ctx.ui.notify("Promptsmith enhancement cancelled.", "info");
-      return;
+    if (enhanced === null) {
+      return {
+        kind: "cancelled",
+        notice: "Promptsmith enhancement cancelled.",
+        attempt: attempt("cancelled"),
+      };
     }
 
-    const enhanced = split.kind === "command-arguments" ? `${split.prefix}${outcome}` : outcome;
+    const withCommand =
+      split.kind === "command-arguments" ? `${split.prefix}${enhanced}` : enhanced;
     const finalText = settings.previewBeforeReplace
-      ? await previewEnhancedPrompt(ctx, enhanced)
-      : enhanced;
-
+      ? await previewEnhancedPrompt(ctx, withCommand)
+      : withCommand;
     if (finalText === undefined) {
-      attempt = buildEnhancementAttempt(prepared, tracker, "cancelled");
-      ctx.ui.notify("Promptsmith preview cancelled. Editor left unchanged.", "info");
-      return;
+      return {
+        kind: "cancelled",
+        notice: "Promptsmith preview cancelled. Editor left unchanged.",
+        attempt: attempt("cancelled"),
+      };
     }
 
-    attempt = buildEnhancementAttempt(prepared, tracker, "success");
-    runtime.undo.store(draft);
-
-    const autoSendResult = await sendEnhancedPromptIfConfigured(ctx, settings, finalText, services);
-    if (!autoSendResult.sent) {
-      ctx.ui.setEditorText(finalText);
-    }
-    editorUpdated = true;
-
-    ctx.ui.notify(buildSuccessMessage(tracker, autoSendResult.sent), "info");
-    if (autoSendResult.error) {
-      ctx.ui.notify(autoSendResult.error, "warning");
-    }
+    return { kind: "ready", finalText, attempt: attempt("success") };
   } catch (error) {
-    const detail =
-      tracker.failureDetail ?? (error instanceof Error ? error.message : String(error));
-
-    if (preparation) {
-      attempt = {
-        ...buildEnhancementAttempt(preparation, tracker, "failed"),
-        detail,
-      };
-    } else if (typeof attempt === "undefined") {
-      attempt = {
-        outcome: "failed",
-        retryUsed: false,
-        recoveredAfterRetry: false,
-        detail,
-      };
-    } else if (attempt.outcome !== "cancelled") {
-      attempt = {
-        ...attempt,
-        outcome: "failed",
-        detail,
-      };
-    }
-
-    throw error;
-  } finally {
-    if (!editorUpdated) {
-      restoreEditorDraft(ctx, draft);
-    }
-    if (attempt) {
-      runtime.rememberEnhancementAttempt(attempt);
-    }
-    runtime.finishEnhancement();
-    services.refreshStatus(ctx);
+    return { kind: "failed", error, attempt: failedAttempt(attempt("failed"), error) };
   }
+}
+
+function failedAttempt(
+  attempt: PromptsmithEnhancementAttempt,
+  error: unknown
+): PromptsmithEnhancementAttempt {
+  return {
+    ...attempt,
+    outcome: "failed",
+    detail:
+      error instanceof EnhancementFailure
+        ? error.summary
+        : error instanceof Error
+          ? error.message
+          : String(error),
+  };
 }
 
 async function prepareEnhancement(
@@ -284,7 +311,7 @@ async function generateEnhancedPrompt(
   completeFn: CompleteFn,
   signal: AbortSignal,
   timeoutMs: number,
-  tracker: EnhancementAttemptTracker
+  onRetry: (retry: Exclude<EnhancementRetry, "none">) => void
 ): Promise<string | null> {
   const timeoutController = new AbortController();
   const timeoutId = setTimeout(() => timeoutController.abort(), timeoutMs);
@@ -311,7 +338,7 @@ async function generateEnhancedPrompt(
         throw error;
       }
 
-      tracker.retryUsed = true;
+      onRetry("retried");
 
       const retryResponse = await runCompletion(
         completeFn,
@@ -328,15 +355,14 @@ async function generateEnhancedPrompt(
 
       try {
         const parsed = parseEnhancedResponse(retryResponse);
-        tracker.recoveredAfterRetry = true;
+        onRetry("recovered");
         return parsed;
       } catch (retryError) {
         if (!isInvalidModelOutputError(retryError)) {
           throw retryError;
         }
 
-        tracker.failureDetail = buildInvalidModelOutputFailureSummary(error, retryError);
-        throw new Error(
+        throw new EnhancementFailure(
           buildInvalidModelOutputFailureMessage(
             preparation.enhancerModel.label,
             error,
@@ -346,7 +372,8 @@ async function generateEnhancedPrompt(
             primaryResponse.stopReason === "length" || retryResponse.stopReason === "length"
               ? getOutputTokenLimit(preparation.enhancerModel.model)
               : undefined
-          )
+          ),
+          buildInvalidModelOutputFailureSummary(error, retryError)
         );
       }
     }
@@ -464,30 +491,46 @@ function buildRetryRequest(request: Context): Context {
 }
 
 function buildEnhancementAttempt(
-  preparation: EnhancementPreparation,
-  tracker: EnhancementAttemptTracker,
+  preparation: EnhancementPreparation | undefined,
+  retry: EnhancementRetry,
   outcome: PromptsmithEnhancementAttempt["outcome"]
 ): PromptsmithEnhancementAttempt {
   return {
     outcome,
-    enhancerModel: {
-      provider: preparation.enhancerModel.model.provider,
-      id: preparation.enhancerModel.model.id,
-    },
-    retryUsed: tracker.retryUsed,
-    recoveredAfterRetry: tracker.recoveredAfterRetry,
-    ...(tracker.failureDetail ? { detail: tracker.failureDetail } : {}),
+    ...(preparation
+      ? {
+          enhancerModel: {
+            provider: preparation.enhancerModel.model.provider,
+            id: preparation.enhancerModel.model.id,
+          },
+        }
+      : {}),
+    retry,
   };
 }
 
-function buildSuccessMessage(tracker: EnhancementAttemptTracker, autoSent: boolean): string {
+function buildSuccessMessage(retry: EnhancementRetry, autoSent: boolean): string {
   const action = autoSent
     ? "enhanced and submitted the refined prompt"
     : "enhanced the current draft";
 
-  return tracker.recoveredAfterRetry
+  return retry === "recovered"
     ? `Promptsmith ${action} after retrying the model output format once.`
     : `Promptsmith ${action}.`;
+}
+
+/** Auto-sends the reviewed text, or puts it in the editor when it is not sent. */
+async function applyEnhancedPrompt(
+  ctx: ExtensionContext,
+  settings: PromptsmithSettings,
+  finalText: string,
+  services: Pick<EnhancementServices, "sendUserMessage" | "getCommands">
+): Promise<{ sent: boolean; error?: string }> {
+  const result = await sendEnhancedPromptIfConfigured(ctx, settings, finalText, services);
+  if (!result.sent) {
+    ctx.ui.setEditorText(finalText);
+  }
+  return result;
 }
 
 async function sendEnhancedPromptIfConfigured(

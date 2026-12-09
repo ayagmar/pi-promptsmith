@@ -145,15 +145,14 @@ function createStatusSnapshot(
 function describeRetryStatus(
   snapshot: NonNullable<PromptsmithStatusSnapshot["lastEnhancementAttempt"]>
 ): string {
-  if (snapshot.recoveredAfterRetry) {
-    return "recovered after one retry";
+  switch (snapshot.retry) {
+    case "recovered":
+      return "recovered after one retry";
+    case "retried":
+      return "retry used but did not recover";
+    case "none":
+      return "not needed";
   }
-
-  if (snapshot.retryUsed) {
-    return "retry used but did not recover";
-  }
-
-  return "not needed";
 }
 
 function formatStatusDetail(value: string): string {

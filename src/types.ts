@@ -128,11 +128,14 @@ export interface PromptsmithDraftResolution {
   effectiveRewriteMode: PromptsmithEffectiveRewriteMode;
 }
 
+/** Whether the format retry ran: not at all, without a usable reply, or successfully. */
+export type EnhancementRetry = "none" | "retried" | "recovered";
+
 export interface PromptsmithEnhancementAttempt {
   outcome: "success" | "cancelled" | "failed";
+  /** Absent when the run failed before an enhancer model was chosen. */
   enhancerModel?: ModelRef;
-  retryUsed: boolean;
-  recoveredAfterRetry: boolean;
+  retry: EnhancementRetry;
   detail?: string;
 }
 

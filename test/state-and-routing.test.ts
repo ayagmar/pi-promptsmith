@@ -525,8 +525,7 @@ void test("runtime restore clears transient undo state", () => {
   runtime.rememberEnhancementAttempt({
     outcome: "failed",
     enhancerModel: { provider: "openai", id: "gpt-5" },
-    retryUsed: true,
-    recoveredAfterRetry: false,
+    retry: "retried",
     detail: "primary: missing sentinel block; retry: unexpected text outside the sentinel block",
   });
 

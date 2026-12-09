@@ -361,8 +361,7 @@ void test("status line surfaces the last failed enhancement", () => {
   runtime.rememberEnhancementAttempt({
     outcome: "failed",
     enhancerModel: { provider: "openai", id: "gpt-5" },
-    retryUsed: true,
-    recoveredAfterRetry: false,
+    retry: "retried",
     detail: "primary: missing sentinel block; retry: unexpected text outside the sentinel block",
   });
   const ctx = createCommandContext({
@@ -435,8 +434,7 @@ void test("status report includes the last enhancement attempt details", () => {
   runtime.rememberEnhancementAttempt({
     outcome: "failed",
     enhancerModel: { provider: "google-gemini-cli", id: "gemini-3.1-pro-preview" },
-    retryUsed: true,
-    recoveredAfterRetry: false,
+    retry: "retried",
     detail: "primary: missing sentinel block;\nretry: unexpected text outside the sentinel block",
   });
   const ctx = createCommandContext({ model: createModel(), editorText: "Implement this." });
