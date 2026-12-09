@@ -515,8 +515,9 @@ void test("replacing settings clears stale draft analysis", () => {
   assert.equal(runtime.getLastDraftResolution(), undefined);
 });
 
-void test("runtime restore clears transient undo state", () => {
+void test("runtime restore clears transient state but not a run in flight", () => {
   const runtime = createRuntimeState();
+  assert.equal(runtime.tryStartEnhancement(), true);
   runtime.undo.store("draft");
   runtime.rememberDraftResolution({
     intent: "implement",
@@ -534,6 +535,10 @@ void test("runtime restore clears transient undo state", () => {
   assert.equal(runtime.undo.hasUndo(), false);
   assert.equal(runtime.getLastDraftResolution(), undefined);
   assert.equal(runtime.getLastEnhancementAttempt(), undefined);
+  // A tree navigation while a run is in flight must not let a second run start.
+  assert.equal(runtime.tryStartEnhancement(), false);
+  runtime.finishEnhancement();
+  assert.equal(runtime.tryStartEnhancement(), true);
 });
 
 void test("settings live in pi's agent dir; the 0.4 location is read only when it differs", () => {

@@ -96,8 +96,8 @@ export class PromptsmithRuntimeState {
   /** Reloads the saved settings. Returns a warning when the file exists but is unusable. */
   restoreSettings(): string | undefined {
     const restored = this.readSettings();
+    // A run in flight keeps its lock; only that run's finish releases it.
     this.replaceSettings(restored.settings ?? cloneSettings(DEFAULT_SETTINGS));
-    this.busy = false;
     this.lastEnhancementAttempt = undefined;
     this.undo.clear();
     return restored.warning;
