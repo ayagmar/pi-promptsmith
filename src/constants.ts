@@ -54,29 +54,40 @@ export const MAP_USAGE = {
   add: `map add <pattern> <${FAMILY_ARG}>`,
 };
 
-export const HELP_LINES = [
-  `/${EXTENSION_COMMAND}`,
-  `/${EXTENSION_COMMAND} undo`,
-  `/${EXTENSION_COMMAND} status`,
-  `/${EXTENSION_COMMAND} settings`,
-  `/${EXTENSION_COMMAND} reset-settings`,
-  `/${EXTENSION_COMMAND} enable|disable`,
-  `/${EXTENSION_COMMAND} family auto|${FAMILY_ARG}`,
-  `/${EXTENSION_COMMAND} mode auto|plain|execution-contract`,
-  `/${EXTENSION_COMMAND} enhancer-model active`,
-  `/${EXTENSION_COMMAND} enhancer-model fixed <provider>/<id>`,
-  `/${EXTENSION_COMMAND} ${FAMILY_LINKED_USAGE}`,
-  `/${EXTENSION_COMMAND} ${MAP_USAGE.active}`,
-  `/${EXTENSION_COMMAND} ${MAP_USAGE.set}`,
-  `/${EXTENSION_COMMAND} ${MAP_USAGE.add}`,
-  `/${EXTENSION_COMMAND} map remove <pattern>`,
-  `/${EXTENSION_COMMAND} conversation on|off`,
-  `/${EXTENSION_COMMAND} project-metadata on|off`,
-  `/${EXTENSION_COMMAND} status-bar on|off`,
-  `/${EXTENSION_COMMAND} strength light|balanced|strong`,
-  `/${EXTENSION_COMMAND} preview on|off`,
-  `/${EXTENSION_COMMAND} auto-send on|off`,
-  `/${EXTENSION_COMMAND} auto-send-when-busy steer|follow-up`,
-  `/${EXTENSION_COMMAND} preserve-code on|off`,
-  `/${EXTENSION_COMMAND} timeout <seconds>`,
-].join("\n");
+// Every /promptsmith form; the help text and argument completions are built from it.
+const COMMAND_USAGE = [
+  "",
+  "undo",
+  "status",
+  "settings",
+  "reset-settings",
+  "enable|disable",
+  `family auto|${FAMILY_ARG}`,
+  "mode auto|plain|execution-contract",
+  "enhancer-model active",
+  "enhancer-model fixed <provider>/<id>",
+  FAMILY_LINKED_USAGE,
+  MAP_USAGE.active,
+  MAP_USAGE.set,
+  MAP_USAGE.add,
+  "map remove <pattern>",
+  "conversation on|off",
+  "project-metadata on|off",
+  "status-bar on|off",
+  "strength light|balanced|strong",
+  "preview on|off",
+  "auto-send on|off",
+  "auto-send-when-busy steer|follow-up",
+  "preserve-code on|off",
+  "timeout <seconds>",
+];
+
+export const HELP_LINES = COMMAND_USAGE.map((usage) =>
+  usage ? `/${EXTENSION_COMMAND} ${usage}` : `/${EXTENSION_COMMAND}`
+).join("\n");
+
+export const SUBCOMMAND_NAMES = [
+  ...new Set(COMMAND_USAGE.flatMap((usage) => (usage.split(" ")[0] ?? "").split("|"))),
+]
+  .filter(Boolean)
+  .concat("help");

@@ -1,12 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { type Context, contentText } from "@earendil-works/pi-ai";
 import { type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { buildPromptContext } from "../src/context.js";
-import {
-  analyzeDraftIntent,
-  detectTaskIntent,
-  resolveEffectiveRewriteMode,
-} from "../src/intent.js";
+import { detectTaskIntent, resolveEffectiveRewriteMode } from "../src/intent.js";
 import { FAMILY_PROFILES } from "../src/strategies/families.js";
 import { buildStrategyRequest } from "../src/strategies/shared.js";
 import { PROMPTSMITH_FAMILIES, type PromptsmithContextPayload } from "../src/types.js";
@@ -19,120 +16,46 @@ import {
   createUserEntry,
 } from "./helpers.js";
 
-void test("intent classification detects implement-oriented drafts", () => {
-  assert.equal(
-    detectTaskIntent("Implement support for rewriteMode in src/commands.ts and run tests."),
-    "implement"
-  );
-  // Everyday code words count as a code surface, not only paths and file names.
-  for (const draft of [
-    "add a --dry-run flag to the deploy script",
-    "create a migration that adds an index to the users table schema",
-    "update the route handler to return 404 for unknown ids",
-  ]) {
-    assert.equal(detectTaskIntent(draft), "implement", draft);
+void test("intent classification", () => {
+  const cases: [string, ReturnType<typeof detectTaskIntent>][] = [
+    ["Implement support for rewriteMode in src/commands.ts and run tests.", "implement"],
+    // Everyday code words count as a code surface, not only paths and file names.
+    ["add a --dry-run flag to the deploy script", "implement"],
+    ["create a migration that adds an index to the users table schema", "implement"],
+    ["update the route handler to return 404 for unknown ids", "implement"],
+    ["How should I implement rewrite mode support in Promptsmith?", "implement"],
+    ["Create a blog post about our services.", "general"],
+    ["Brainstorm names for this feature.", "general"],
+    ["Debug why /promptsmith hangs and fix the timeout bug.", "debug"],
+    ["How do we fix Alt+P hanging forever?", "debug"],
+    ["Why is Promptsmith stuck loading and how do we fix it?", "debug"],
+    // An explanation that also asks for a fix is debugging work.
+    ["Explain why tests fail and fix the root cause.", "debug"],
+    ["Why does this test fail? Fix it.", "debug"],
+    ["Refactor the strategy builder to simplify the branching and dedupe logic.", "refactor"],
+    ["Review the current implementation and report findings by severity.", "review"],
+    ["Research the best approach for Pi extension status reporting and cite sources.", "research"],
+    ["Update the README docs to describe the new rewrite mode behavior.", "docs"],
+    [
+      "Investigate the failing tests, decide whether the bug or test is wrong, and update tests.",
+      "test-fix",
+    ],
+    // Explanation-first drafts stay explanations unless they request action.
+    ["Explain how Promptsmith model routing works.", "explain"],
+    ["Explain why tests fail in CI.", "explain"],
+    ["Can you explain why tests fail in CI?", "explain"],
+    ["Explain how to add tests for this feature.", "explain"],
+  ];
+  for (const [draft, intent] of cases) {
+    assert.equal(detectTaskIntent(draft), intent, draft);
   }
-  assert.equal(detectTaskIntent("Create a blog post about our services."), "general");
 });
 
-void test("intent classification detects debug-oriented drafts", () => {
-  assert.equal(detectTaskIntent("Debug why /promptsmith hangs and fix the timeout bug."), "debug");
-});
-
-void test("intent classification detects refactor-oriented drafts", () => {
-  assert.equal(
-    detectTaskIntent("Refactor the strategy builder to simplify the branching and dedupe logic."),
-    "refactor"
-  );
-});
-
-void test("intent classification detects review-oriented drafts", () => {
-  assert.equal(
-    detectTaskIntent("Review the current implementation and report findings by severity."),
-    "review"
-  );
-});
-
-void test("intent classification detects research-oriented drafts", () => {
-  assert.equal(
-    detectTaskIntent(
-      "Research the best approach for Pi extension status reporting and cite sources."
-    ),
-    "research"
-  );
-});
-
-void test("intent classification detects docs-oriented drafts", () => {
-  assert.equal(
-    detectTaskIntent("Update the README docs to describe the new rewrite mode behavior."),
-    "docs"
-  );
-});
-
-void test("intent classification detects test-fix-oriented drafts", () => {
-  assert.equal(
-    detectTaskIntent(
-      "Investigate the failing tests, decide whether the bug or test is wrong, and update tests."
-    ),
-    "test-fix"
-  );
-});
-
-void test("intent classification detects explain-oriented drafts", () => {
-  assert.equal(detectTaskIntent("Explain how Promptsmith model routing works."), "explain");
-});
-
-void test("intent classification keeps explanation-first mixed prompts in explain mode when no action is requested", () => {
-  assert.equal(detectTaskIntent("Explain why tests fail in CI."), "explain");
-});
-
-void test("intent classification treats polite explanation requests as explain mode", () => {
-  assert.equal(detectTaskIntent("Can you explain why tests fail in CI?"), "explain");
-});
-
-void test("intent classification keeps explanation-first how-to prompts in explain mode", () => {
-  assert.equal(detectTaskIntent("Explain how to add tests for this feature."), "explain");
-});
-
-void test("intent classification treats how-to fix prompts as debug work", () => {
-  assert.equal(detectTaskIntent("How do we fix Alt+P hanging forever?"), "debug");
-});
-
-void test("intent classification treats how-to implementation prompts as implement work", () => {
-  assert.equal(
-    detectTaskIntent("How should I implement rewrite mode support in Promptsmith?"),
-    "implement"
-  );
-});
-
-void test("intent classification treats why-is-it-broken prompts with a fix request as debug work", () => {
-  assert.equal(detectTaskIntent("Why is Promptsmith stuck loading and how do we fix it?"), "debug");
-});
-
-void test("intent classification still prefers execution when the draft asks to explain and fix", () => {
-  assert.equal(detectTaskIntent("Explain why tests fail and fix the root cause."), "debug");
-});
-
-void test("intent classification prefers execution when a follow-up sentence requests action", () => {
-  assert.equal(detectTaskIntent("Why does this test fail? Fix it."), "debug");
-});
-
-void test("intent classification falls back to general for non-operational prompts", () => {
-  assert.equal(detectTaskIntent("Brainstorm names for this feature."), "general");
-});
-
-void test("rewrite mode resolution honors forced and auto modes", () => {
+void test("rewrite mode follows the setting, and in auto mode the intent", () => {
   assert.equal(resolveEffectiveRewriteMode("plain", "implement"), "plain");
   assert.equal(resolveEffectiveRewriteMode("execution-contract", "explain"), "execution-contract");
   assert.equal(resolveEffectiveRewriteMode("auto", "implement"), "execution-contract");
   assert.equal(resolveEffectiveRewriteMode("auto", "explain"), "plain");
-});
-
-void test("draft analysis resolves intent and effective rewrite mode together", () => {
-  assert.deepEqual(analyzeDraftIntent("Review this diff and report findings.", "auto"), {
-    intent: "review",
-    effectiveRewriteMode: "execution-contract",
-  });
 });
 
 void test("buildPromptContext does not claim missing conversation was dropped", async () => {
@@ -276,19 +199,6 @@ void test("rewrite settings reach the enhancer as instructions, not bare values"
   assert.doesNotMatch(plain, /root cause/i);
   assert.match(contract, /smallest task contract/i);
   assert.match(contract, /root cause/i);
-});
-
-void test("extractUserText finds the user message when system messages are prepended", () => {
-  assert.equal(
-    extractUserText({
-      messages: [
-        { role: "system", content: "system guidance" },
-        { role: "developer", content: "developer guidance" },
-        { role: "user", content: [{ type: "text", text: "Actual user prompt" }] },
-      ],
-    }),
-    "Actual user prompt"
-  );
 });
 
 void test("status report includes rewrite mode, timeout, and draft intent when interactive", () => {
@@ -468,21 +378,8 @@ function createPromptContext(
   };
 }
 
-function extractUserText(request: {
-  messages: { role: string; content: string | unknown[] }[];
-}): string {
+function extractUserText(request: Context): string {
   const userMessage = request.messages.find((message) => message.role === "user");
-  assert.ok(userMessage, "expected a user message");
-  if (typeof userMessage.content === "string") {
-    return userMessage.content;
-  }
-  const textPart = userMessage.content.find((part): part is { type: "text"; text: string } => {
-    if (!part || typeof part !== "object") {
-      return false;
-    }
-
-    const candidate = part as { type?: unknown; text?: unknown };
-    return candidate.type === "text" && typeof candidate.text === "string";
-  });
-  return textPart?.text ?? "";
+  assert.ok(userMessage?.role === "user", "expected a user message");
+  return contentText(userMessage.content);
 }

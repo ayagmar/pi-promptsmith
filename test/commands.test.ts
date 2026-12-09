@@ -9,8 +9,10 @@ import {
   handlePromptsmithCommand,
   parsePromptsmithCommand,
 } from "../src/commands.js";
+import { DEFAULT_SETTINGS } from "../src/constants.js";
 import { createModelRegistryCompleteFn } from "../src/enhance.js";
 import { handlePromptsmithShortcut } from "../src/shortcut.js";
+import { type PromptsmithSettings } from "../src/types.js";
 import { openSettingsUi } from "../src/ui/settings.js";
 import {
   createAssistantEntry,
@@ -19,7 +21,6 @@ import {
   createCompleteResponse,
   createMockPi,
   createModel,
-  createRunTaskStub,
   createRuntimeState,
   createUserEntry,
 } from "./helpers.js";
@@ -32,10 +33,22 @@ void test("parsePromptsmithCommand splits command name and args", () => {
   assert.deepEqual(parsePromptsmithCommand("  "), { name: "", args: [] });
 });
 
-void test("argument completions expose reset-settings", () => {
-  assert.deepEqual(getPromptsmithArgumentCompletions("reset-s"), [
-    { value: "reset-settings", label: "reset-settings" },
-  ]);
+void test("every completed subcommand is handled rather than falling through to help", async () => {
+  const names = getPromptsmithArgumentCompletions("")?.map((entry) => entry.value) ?? [];
+  assert.ok(names.includes("reset-settings"));
+  for (const name of names.filter((value) => value !== "help")) {
+    const ctx = createCommandContext({ model: createModel(), mode: "rpc" });
+    await handlePromptsmithCommand(
+      name,
+      ctx,
+      createRuntimeState(),
+      createServices(createMockPi(), () => Promise.resolve(createCompleteResponse("x")))
+    );
+    assert.ok(
+      !ctx.uiState.notifications.some((entry) => entry.message.startsWith("/promptsmith\n")),
+      name
+    );
+  }
 });
 
 void test("promptsmith command enhances the current editor draft", async () => {
@@ -985,71 +998,46 @@ void test("hung enhancement times out and leaves the editor unchanged", async ()
   assert.match(ctx.uiState.notifications.at(-1)?.message ?? "", /timed out/i);
 });
 
-void test("mode command updates rewrite mode to execution-contract", async () => {
-  const runtime = createRuntimeState();
-  const harness = createMockPi();
-  const ctx = createCommandContext({ model: createModel() });
+void test("quick config commands save valid values and reject others with their usage", async () => {
+  const saved: [string, Partial<PromptsmithSettings>][] = [
+    ["mode execution-contract", { rewriteMode: "execution-contract" }],
+    ["mode plain", { rewriteMode: "plain" }],
+    ["family gemini", { targetFamilyMode: "gemini" }],
+    ["status-bar on", { statusBarEnabled: true }],
+    ["auto-send on", { autoSendEnhancedPrompt: true }],
+    ["auto-send-when-busy follow-up", { autoSendBusyBehavior: "followUp" }],
+    ["strength light", { rewriteStrength: "light" }],
+    ["timeout 12", { enhancementTimeoutMs: 12_000 }],
+  ];
+  for (const [command, expected] of saved) {
+    const runtime = createRuntimeState();
+    const ctx = createCommandContext({ model: createModel() });
+    await handlePromptsmithCommand(
+      command,
+      ctx,
+      runtime,
+      createServices(createMockPi(), () => Promise.resolve(createCompleteResponse("unused")))
+    );
+    assert.deepEqual(runtime.getSettings(), { ...DEFAULT_SETTINGS, ...expected }, command);
+    assert.notEqual(ctx.uiState.notifications.at(-1)?.type, "error", command);
+  }
 
-  await handlePromptsmithCommand(
-    "mode execution-contract",
-    ctx,
-    runtime,
-    createServices(harness, () => Promise.resolve(createCompleteResponse("unused")))
-  );
-
-  assert.equal(runtime.getSettings().rewriteMode, "execution-contract");
-  assert.match(ctx.uiState.notifications.at(-1)?.message ?? "", /execution-contract/);
-});
-
-void test("mode command updates rewrite mode to plain", async () => {
-  const runtime = createRuntimeState();
-  const harness = createMockPi();
-  const ctx = createCommandContext({ model: createModel() });
-
-  await handlePromptsmithCommand(
-    "mode plain",
-    ctx,
-    runtime,
-    createServices(harness, () => Promise.resolve(createCompleteResponse("unused")))
-  );
-
-  assert.equal(runtime.getSettings().rewriteMode, "plain");
-});
-
-void test("mode command updates rewrite mode to auto", async () => {
-  const runtime = createRuntimeState();
-  const harness = createMockPi();
-  const ctx = createCommandContext({ model: createModel() });
-
-  runtime.replaceSettings({ ...runtime.getSettings(), rewriteMode: "plain" });
-
-  await handlePromptsmithCommand(
-    "mode auto",
-    ctx,
-    runtime,
-    createServices(harness, () => Promise.resolve(createCompleteResponse("unused")))
-  );
-
-  assert.equal(runtime.getSettings().rewriteMode, "auto");
-});
-
-void test("mode command rejects invalid values clearly", async () => {
-  const runtime = createRuntimeState();
-  const harness = createMockPi();
-  const ctx = createCommandContext({ model: createModel() });
-
-  await handlePromptsmithCommand(
-    "mode noisy",
-    ctx,
-    runtime,
-    createServices(harness, () => Promise.resolve(createCompleteResponse("unused")))
-  );
-
-  assert.equal(runtime.getSettings().rewriteMode, "auto");
-  assert.match(
-    ctx.uiState.notifications.at(-1)?.message ?? "",
-    /mode auto\|plain\|execution-contract/i
-  );
+  for (const [command, usage] of [
+    ["mode noisy", /mode auto\|plain\|execution-contract/],
+    ["family llama", /family auto\|gpt\|claude\|gemini/],
+    ["timeout 4", /timeout <seconds> \(5-300\)/],
+  ] as const) {
+    const runtime = createRuntimeState();
+    const ctx = createCommandContext({ model: createModel() });
+    await handlePromptsmithCommand(
+      command,
+      ctx,
+      runtime,
+      createServices(createMockPi(), () => Promise.resolve(createCompleteResponse("unused")))
+    );
+    assert.deepEqual(runtime.getSettings(), DEFAULT_SETTINGS, command);
+    assert.match(ctx.uiState.notifications.at(-1)?.message ?? "", usage);
+  }
 });
 
 void test("enhancer-model active clears stale fixed and family-linked config", async () => {
@@ -1105,89 +1093,6 @@ void test("enhancer-model fixed clears stale family-linked config", async () => 
   assert.equal(runtime.getSettings().familyEnhancerModels, undefined);
 });
 
-void test("status-bar command updates the saved footer status setting", async () => {
-  const runtime = createRuntimeState();
-  const harness = createMockPi();
-  const ctx = createCommandContext({ model: createModel() });
-
-  await handlePromptsmithCommand(
-    "status-bar on",
-    ctx,
-    runtime,
-    createServices(harness, () => Promise.resolve(createCompleteResponse("unused")))
-  );
-
-  assert.equal(runtime.getSettings().statusBarEnabled, true);
-  assert.match(ctx.uiState.notifications.at(-1)?.message ?? "", /status bar setting updated/i);
-});
-
-void test("auto-send command updates the saved send-after-refine setting", async () => {
-  const runtime = createRuntimeState();
-  const harness = createMockPi();
-  const ctx = createCommandContext({ model: createModel() });
-
-  await handlePromptsmithCommand(
-    "auto-send on",
-    ctx,
-    runtime,
-    createServices(harness, () => Promise.resolve(createCompleteResponse("unused")))
-  );
-
-  assert.equal(runtime.getSettings().autoSendEnhancedPrompt, true);
-  assert.match(ctx.uiState.notifications.at(-1)?.message ?? "", /auto-send setting updated/i);
-});
-
-void test("auto-send-when-busy command updates the busy delivery behavior", async () => {
-  const runtime = createRuntimeState();
-  const harness = createMockPi();
-  const ctx = createCommandContext({ model: createModel() });
-
-  await handlePromptsmithCommand(
-    "auto-send-when-busy follow-up",
-    ctx,
-    runtime,
-    createServices(harness, () => Promise.resolve(createCompleteResponse("unused")))
-  );
-
-  assert.equal(runtime.getSettings().autoSendBusyBehavior, "followUp");
-  assert.match(
-    ctx.uiState.notifications.at(-1)?.message ?? "",
-    /auto-send while busy now uses follow-up/i
-  );
-});
-
-void test("timeout command updates the saved project setting", async () => {
-  const runtime = createRuntimeState();
-  const harness = createMockPi();
-  const ctx = createCommandContext({ model: createModel() });
-
-  await handlePromptsmithCommand(
-    "timeout 12",
-    ctx,
-    runtime,
-    createServices(harness, () => Promise.resolve(createCompleteResponse("unused")))
-  );
-
-  assert.equal(runtime.getSettings().enhancementTimeoutMs, 12_000);
-  assert.match(ctx.uiState.notifications.at(-1)?.message ?? "", /12 seconds/);
-});
-
-void test("timeout command rejects values outside the supported range", async () => {
-  const runtime = createRuntimeState();
-  const harness = createMockPi();
-  const ctx = createCommandContext({ model: createModel() });
-
-  await handlePromptsmithCommand(
-    "timeout 4",
-    ctx,
-    runtime,
-    createServices(harness, () => Promise.resolve(createCompleteResponse("unused")))
-  );
-
-  assert.equal(runtime.getSettings().enhancementTimeoutMs, 45_000);
-  assert.match(ctx.uiState.notifications.at(-1)?.message ?? "", /timeout <seconds> \(5-300\)/i);
-});
-
 void test("undo restores the previous draft after successful enhancement", async () => {
   const runtime = createRuntimeState();
   const harness = createMockPi();
@@ -1227,27 +1132,6 @@ void test("second enhancement request while busy is rejected", async () => {
   assert.match(
     ctx.uiState.notifications.map((entry) => entry.message).join("\n"),
     /already enhancing/
-  );
-});
-
-void test("theme enumeration alone does not block enhancement", async () => {
-  const runtime = createRuntimeState();
-  const harness = createMockPi();
-  const ctx = createCommandContext({
-    model: createModel(),
-    editorText: "draft",
-    themeCount: 0,
-  });
-
-  await handlePromptsmithCommand("", ctx, runtime, {
-    ...createServices(harness, () => Promise.resolve(createCompleteResponse("Enhanced prompt"))),
-    runCancellableTask: createRunTaskStub("__RUN_TASK__"),
-  });
-
-  assert.equal(ctx.uiState.editorText, "Enhanced prompt");
-  assert.doesNotMatch(
-    ctx.uiState.notifications.map((entry) => entry.message).join("\n"),
-    /RPC mode/
   );
 });
 

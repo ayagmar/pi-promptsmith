@@ -1,5 +1,5 @@
 import { type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { FAMILY_LINKED_USAGE, HELP_LINES, MAP_USAGE } from "./constants.js";
+import { FAMILY_LINKED_USAGE, HELP_LINES, MAP_USAGE, SUBCOMMAND_NAMES } from "./constants.js";
 import { type EnhancementServices, enhanceEditorDraft } from "./enhance.js";
 import {
   setActiveEnhancerModelMode,
@@ -181,30 +181,8 @@ export function parsePromptsmithCommand(rawArgs: string): ParsedPromptsmithComma
 export function getPromptsmithArgumentCompletions(
   prefix: string
 ): { value: string; label: string }[] | null {
-  const options = [
-    "status",
-    "settings",
-    "undo",
-    "reset-settings",
-    "enable",
-    "disable",
-    "family",
-    "mode",
-    "enhancer-model",
-    "map",
-    "conversation",
-    "project-metadata",
-    "status-bar",
-    "strength",
-    "preview",
-    "auto-send",
-    "auto-send-when-busy",
-    "preserve-code",
-    "timeout",
-    "help",
-  ];
   const loweredPrefix = prefix.toLowerCase();
-  const matches = options.filter((option) => option.startsWith(loweredPrefix));
+  const matches = SUBCOMMAND_NAMES.filter((option) => option.startsWith(loweredPrefix));
   return matches.length > 0 ? matches.map((value) => ({ value, label: value })) : null;
 }
 
