@@ -60,7 +60,8 @@ export interface PiKeybindingsEnvironment {
  * Returns the reserved pi action that holds the default Alt+P shortcut, if any;
  * pi then skips Promptsmith's Alt+P. Pi decides this from its resolved keybindings
  * (its defaults plus keybindings.json), so this resolves them the same way. Pi's
- * KeybindingsManager is only exported as a type, so it cannot be used here.
+ * KeybindingsManager is only exported as a type, so it cannot be used here, and
+ * pi-tui's getKeybindings() is not set to it yet when extensions load.
  */
 export function findDefaultShortcutReservedAction(
   environment: PiKeybindingsEnvironment = readPiKeybindingsEnvironment()
