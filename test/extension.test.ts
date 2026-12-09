@@ -178,6 +178,30 @@ void test("session shutdown restores an existing custom editor component", async
   assert.equal(ctx.ui.getEditorComponent(), existingFactory);
 });
 
+void test("session shutdown leaves an editor another extension installed later", async () => {
+  const otherFactory = () => ({
+    render: () => [],
+    invalidate: () => undefined,
+    handleInput: () => undefined,
+    getText: () => "",
+    setText: () => undefined,
+  });
+  const harness = createMockPi();
+  const runtime = createPersistedRuntimeState({ shortcutKey: "ctrl+alt+p" });
+  createPromptsmithExtension(harness.pi, { runtime });
+
+  const ctx = createCommandContext({ editorText: "draft" });
+  for (const handler of harness.events.get("session_start") ?? []) {
+    await handler({}, ctx);
+  }
+  ctx.ui.setEditorComponent(otherFactory);
+  for (const handler of harness.events.get("session_shutdown") ?? []) {
+    await handler({}, ctx);
+  }
+
+  assert.equal(ctx.ui.getEditorComponent(), otherFactory);
+});
+
 void test("session shutdown clears the custom editor component", async () => {
   const harness = createMockPi();
   const runtime = createPersistedRuntimeState({ shortcutKey: "ctrl+alt+p" });

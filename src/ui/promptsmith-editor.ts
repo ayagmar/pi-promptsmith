@@ -40,7 +40,8 @@ type EditorFactory = ReturnType<ExtensionContext["ui"]["getEditorComponent"]>;
 
 /**
  * Whether Promptsmith's editor (which handles a custom shortcut) is installed.
- * `previousFactory` is the editor it wraps and puts back on uninstall.
+ * `factory` is the one Promptsmith installed and `previousFactory` the editor it
+ * wraps and puts back on uninstall, unless another extension has replaced it since.
  * `effectiveKey` is set once pi builds the editor and the shortcut is checked
  * against pi's live keybindings; until then, and when pi holds the key, it is unset.
  */
@@ -49,6 +50,7 @@ type EditorShortcutState =
   | {
       kind: "installed";
       shortcutKey: string;
+      factory: EditorFactory;
       previousFactory: EditorFactory;
       effectiveKey: string | undefined;
     };
@@ -77,14 +79,21 @@ export class PromptsmithEditorShortcut {
       this.uninstall(ctx);
       return;
     }
-    if (this.state.kind === "installed" && this.state.shortcutKey === shortcutKey) {
-      return;
+    if (this.state.kind === "installed") {
+      if (this.state.shortcutKey === shortcutKey) {
+        return;
+      }
+      if (!this.ownsEditor(ctx)) {
+        // Another extension wrapped or replaced the editor since; Promptsmith's
+        // handler reads the live settings, so it already follows the new key.
+        this.state = { ...this.state, shortcutKey, effectiveKey: undefined };
+        return;
+      }
     }
 
     const previousFactory =
       this.state.kind === "installed" ? this.state.previousFactory : ctx.ui.getEditorComponent();
-    this.state = { kind: "installed", shortcutKey, previousFactory, effectiveKey: undefined };
-    ctx.ui.setEditorComponent((tui, theme, keybindings) => {
+    const factory: NonNullable<EditorFactory> = (tui, theme, keybindings) => {
       const effectiveKey = getCustomShortcutKey(
         this.getSettings(),
         keybindings.getEffectiveConfig()
@@ -99,13 +108,26 @@ export class PromptsmithEditorShortcut {
       return attachPromptsmithShortcut(editor, keybindings, this.getSettings, () =>
         this.onShortcut(ctx)
       );
-    });
+    };
+    this.state = {
+      kind: "installed",
+      shortcutKey,
+      factory,
+      previousFactory,
+      effectiveKey: undefined,
+    };
+    ctx.ui.setEditorComponent(factory);
   }
 
+  /** Puts back the wrapped editor, unless another extension has replaced Promptsmith's. */
   uninstall(ctx: ExtensionContext): void {
-    if (this.state.kind === "installed") {
+    if (this.ownsEditor(ctx) && this.state.kind === "installed") {
       ctx.ui.setEditorComponent(this.state.previousFactory);
     }
     this.state = { kind: "not-installed" };
+  }
+
+  private ownsEditor(ctx: ExtensionContext): boolean {
+    return this.state.kind === "installed" && ctx.ui.getEditorComponent() === this.state.factory;
   }
 }
