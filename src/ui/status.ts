@@ -160,6 +160,7 @@ function formatStatusDetail(value: string): string {
   return value.replace(/\s+/g, " ").trim();
 }
 
+// pi-tui's truncateToWidth() adds ANSI resets around the ellipsis, which this plain status text must not carry.
 function truncate(value: string): string {
   return value.length <= MAX_STATUS_MODEL_ID_LENGTH
     ? value

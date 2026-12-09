@@ -1,92 +1,16 @@
-import { type KeyId, matchesKey } from "@earendil-works/pi-tui";
+import { Key, type KeyId, matchesKey } from "@earendil-works/pi-tui";
 import { DEFAULT_SHORTCUT_KEY } from "./constants.js";
 import { type PromptsmithSettings } from "./types.js";
 
 const MODIFIER_ORDER = ["ctrl", "shift", "alt", "super"] as const;
 const MODIFIERS = new Set<string>(MODIFIER_ORDER);
-const SPECIAL_KEYS = new Set<string>([
-  "escape",
-  "esc",
-  "enter",
-  "return",
-  "tab",
-  "space",
-  "backspace",
-  "delete",
-  "insert",
-  "clear",
-  "home",
-  "end",
-  "pageup",
-  "pagedown",
-  "up",
-  "down",
-  "left",
-  "right",
-  "f1",
-  "f2",
-  "f3",
-  "f4",
-  "f5",
-  "f6",
-  "f7",
-  "f8",
-  "f9",
-  "f10",
-  "f11",
-  "f12",
-]);
-const SYMBOL_KEYS = new Set<string>([
-  "`",
-  "-",
-  "=",
-  "[",
-  "]",
-  "\\",
-  ";",
-  "'",
-  ",",
-  ".",
-  "/",
-  "!",
-  "@",
-  "#",
-  "$",
-  "%",
-  "^",
-  "&",
-  "*",
-  "(",
-  ")",
-  "_",
-  "+",
-  "|",
-  "~",
-  "{",
-  "}",
-  ":",
-  "<",
-  ">",
-  "?",
-]);
-const DISPLAY_NAMES: Record<string, string> = {
-  escape: "Escape",
-  enter: "Enter",
-  tab: "Tab",
-  space: "Space",
-  backspace: "Backspace",
-  delete: "Delete",
-  insert: "Insert",
-  clear: "Clear",
-  home: "Home",
-  end: "End",
-  pageup: "PageUp",
-  pagedown: "PageDown",
-  up: "Up",
-  down: "Down",
-  left: "Left",
-  right: "Right",
-};
+// pi-tui's Key table names every special and symbol key its KeyId grammar accepts.
+// Keyed by lower case; the value is pi's spelling (pageup -> pageUp), used for display.
+const PI_KEY_NAMES = new Map<string, string>(
+  Object.values(Key).flatMap((name) =>
+    typeof name === "string" ? [[name.toLowerCase(), name] as const] : []
+  )
+);
 // pi-tui's matchesKey() never matches these keys once a modifier is held.
 const UNMODIFIABLE_KEYS = new Set<string>([
   "escape",
@@ -301,13 +225,9 @@ function normalizeBaseKey(value: string | undefined): string | undefined {
     return value;
   }
 
-  if (SPECIAL_KEYS.has(value)) {
-    if (value === "return") return "enter";
-    if (value === "esc") return "escape";
-    return value;
-  }
-
-  return SYMBOL_KEYS.has(value) ? value : undefined;
+  if (value === "return") return "enter";
+  if (value === "esc") return "escape";
+  return PI_KEY_NAMES.has(value) ? value : undefined;
 }
 
 function hasShortcutModifier(tokens: Iterable<string>): boolean {
@@ -334,28 +254,11 @@ function formatShortcutConflictAction(action: string): string {
 }
 
 function formatShortcutParts(parts: ShortcutParts): string {
-  return [
-    ...parts.modifiers.map((modifier) => formatShortcutToken(modifier, false)),
-    formatShortcutToken(parts.key, true),
-  ].join("+");
+  return [...parts.modifiers, parts.key].map(formatShortcutToken).join("+");
 }
 
-function formatShortcutToken(token: string, isKey: boolean): string {
-  if (!isKey) {
-    return token.slice(0, 1).toUpperCase() + token.slice(1);
-  }
-
-  if (DISPLAY_NAMES[token]) {
-    return DISPLAY_NAMES[token];
-  }
-
-  if (/^[a-z]$/.test(token)) {
-    return token.toUpperCase();
-  }
-
-  if (/^f\d+$/.test(token)) {
-    return token.toUpperCase();
-  }
-
-  return token;
+// pi's keyText() and rawKeyHint() print lower case ("alt+p") with theme colors; messages here use "Alt+P".
+function formatShortcutToken(token: string): string {
+  const name = PI_KEY_NAMES.get(token) ?? token;
+  return name.slice(0, 1).toUpperCase() + name.slice(1);
 }
