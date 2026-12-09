@@ -521,10 +521,12 @@ async function sendEnhancedPromptIfConfigured(
   // Extension-sent messages skip command expansion unless asked, which would hand the
   // model a literal "/skill:name". Expansion also runs extension commands, so it is
   // only enabled when the final (possibly edited) text leads with a skill or template.
+  // pi's own editor trims what it submits; command expansion needs the leading "/".
+  const submitted = finalText.trim();
   const expandPromptTemplates =
-    splitDraftCommand(finalText, services.getCommands()).kind === "command-arguments";
+    splitDraftCommand(submitted, services.getCommands()).kind === "command-arguments";
   try {
-    services.sendUserMessage(finalText, {
+    services.sendUserMessage(submitted, {
       expandPromptTemplates,
       ...(ctx.isIdle() ? {} : { deliverAs: settings.autoSendBusyBehavior }),
     });

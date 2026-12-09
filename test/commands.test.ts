@@ -385,7 +385,10 @@ void test("a leading skill or prompt-template command is kept and only its argum
   const harness = createMockPi({
     otherCommands: [
       { name: "skill:review", source: "skill", description: "Review code for bugs" },
-      template("fixit", "Fix this: $ARGUMENTS"),
+      template(
+        "fixit",
+        '---\ndescription: "Unlike $1 templates, takes free text"\n---\nFix this: $ARGUMENTS'
+      ),
       template("compare", "Compare $1 with $2"),
       // pi runs an extension command before a template of the same name.
       template("promptsmith", "$ARGUMENTS"),
@@ -434,6 +437,8 @@ void test("a leading skill or prompt-template command is kept and only its argum
     "\n/promptsmith timeout 30",
     "/compare src/old.ts src/new.ts",
     "/skill:review   ",
+    "/skill:review\n",
+    "/promptsmith\t",
   ]) {
     const { ctx, requestText } = await enhance(draft);
     assert.equal(requestText, undefined, draft);
@@ -450,8 +455,10 @@ void test("a leading skill or prompt-template command is kept and only its argum
   // Auto-send asks pi to expand the kept command; extension-sent text is not expanded by default.
   harness.userMessages.length = 0;
   await enhance("/skill:review check the auth flow", true);
+  await enhance("\n  /fixit the login page crashes", true);
   assert.deepEqual(harness.userMessages, [
     { content: "/skill:review Enhanced prompt", options: { expandPromptTemplates: true } },
+    { content: "/fixit Enhanced prompt", options: { expandPromptTemplates: true } },
   ]);
 });
 

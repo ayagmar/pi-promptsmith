@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { type SlashCommandInfo } from "@earendil-works/pi-coding-agent";
+import { parseFrontmatter, type SlashCommandInfo } from "@earendil-works/pi-coding-agent";
 import { type PromptsmithSlashCommand } from "./types.js";
 
 /**
@@ -28,13 +28,15 @@ export function splitDraftCommand(
 ): DraftCommandSplit {
   const leading = /^\s*/.exec(draft)?.[0] ?? "";
   const text = draft.slice(leading.length);
-  if (!text.startsWith("/")) {
+  // pi parses the submitted text, which its editor trims at both ends.
+  const submitted = text.trimEnd();
+  if (!submitted.startsWith("/")) {
     return { kind: "text" };
   }
 
-  const spaceIndex = text.indexOf(" ");
-  const spaceName = spaceIndex === -1 ? text.slice(1) : text.slice(1, spaceIndex);
-  const templateName = /^\/(\S+)/.exec(text)?.[1];
+  const spaceIndex = submitted.indexOf(" ");
+  const spaceName = spaceIndex === -1 ? submitted.slice(1) : submitted.slice(1, spaceIndex);
+  const templateName = /^\/(\S+)/.exec(submitted)?.[1];
   const command =
     commands.find((entry) => entry.source === "extension" && entry.name === spaceName) ??
     commands.find((entry) => entry.source === "skill" && entry.name === spaceName) ??
@@ -76,14 +78,16 @@ export function splitDraftCommand(
 // $ARGUMENTS and $@ take all arguments as one string, which a rewrite keeps intact.
 const POSITIONAL_PLACEHOLDER = /\$\d|\$\{\d+:-|\$\{@:\d/;
 
+// pi exports no template loader, so this reads the template's file. An edit made since
+// pi loaded it is seen here before pi reloads it.
 function findPositionalArgumentsProblem(command: SlashCommandInfo): string | undefined {
-  let content: string;
+  let body: string;
   try {
-    content = readFileSync(command.sourceInfo.path, "utf8");
+    body = parseFrontmatter(readFileSync(command.sourceInfo.path, "utf8")).body;
   } catch {
     return "Promptsmith could not read the template to check how it uses its arguments";
   }
-  return POSITIONAL_PLACEHOLDER.test(content)
+  return POSITIONAL_PLACEHOLDER.test(body)
     ? "the template reads its arguments by position ($1, $2, ...), which a rewrite would break"
     : undefined;
 }
