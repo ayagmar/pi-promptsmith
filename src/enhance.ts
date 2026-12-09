@@ -602,11 +602,9 @@ async function findAutoSendBlocker(ctx: ExtensionContext): Promise<string | unde
     return "no Pi model is selected to send it to.";
   }
 
-  // Busy without an agent run is compaction, a branch summary, or a pause between
-  // runs. pi rejects prompts during the first two and the extension API cannot
-  // tell them apart, so the prompt is left for the user.
-  if (!ctx.isIdle() && ctx.signal === undefined) {
-    return "pi is busy with work it may not queue a prompt behind, such as compaction; submit it when pi is ready.";
+  const busy = findBusyBlocker(ctx);
+  if (busy) {
+    return busy;
   }
 
   // While an agent run is active the prompt is queued before pi checks auth.
@@ -618,8 +616,20 @@ async function findAutoSendBlocker(ctx: ExtensionContext): Promise<string | unde
   // when resolving it fails too.
   const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
   return auth.ok
-    ? undefined
+    ? // Compaction may have started while the credentials resolved.
+      findBusyBlocker(ctx)
     : `${model.provider}/${model.id} has no usable credentials: ${auth.error}`;
+}
+
+/**
+ * Busy without an agent run is compaction, a branch summary, or a pause between
+ * runs. pi rejects prompts during the first two and the extension API cannot
+ * tell them apart, so the prompt is left for the user.
+ */
+function findBusyBlocker(ctx: ExtensionContext): string | undefined {
+  return !ctx.isIdle() && ctx.signal === undefined
+    ? "pi is busy with work it may not queue a prompt behind, such as compaction; submit it when pi is ready."
+    : undefined;
 }
 
 function createCompletionStopReasonError(
