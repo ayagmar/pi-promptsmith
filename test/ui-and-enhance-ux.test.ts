@@ -11,7 +11,6 @@ import {
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import { handlePromptsmithCommand } from "../src/commands.js";
-import { PromptsmithRuntimeState } from "../src/state.js";
 import { openSelectDialog } from "../src/ui/select-dialog.js";
 import { runSettingsAction } from "../src/ui/settings-actions.js";
 import {
@@ -21,6 +20,7 @@ import {
   createMockKeybindings,
   createMockPi,
   createModel,
+  createRuntimeAt,
   createRuntimeState,
 } from "./helpers.js";
 
@@ -575,7 +575,7 @@ void test("settings actions report persistence failures without throwing", async
   const filePath = join(tempDir, "not-a-directory");
   writeFileSync(filePath, "x", "utf8");
 
-  const runtime = new PromptsmithRuntimeState(join(filePath, "promptsmith-settings.json"));
+  const runtime = createRuntimeAt(join(filePath, "promptsmith-settings.json"));
   const previousSettings = runtime.getSettings();
   const ctx = createCommandContext();
   let refreshCount = 0;

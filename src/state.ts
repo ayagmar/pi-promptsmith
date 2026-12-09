@@ -24,6 +24,39 @@ import {
 } from "./types.js";
 import { UndoManager } from "./undo.js";
 
+/**
+ * What Promptsmith reads from the machine. Only the extension entry point builds it
+ * from the real host (createHost); everything else, tests included, is handed one.
+ */
+export interface PromptsmithHost {
+  /** Where settings are saved: pi's agent directory. */
+  settingsPath: string;
+  /** Where 0.4.0 and earlier saved them; read only while settingsPath has no file. */
+  legacySettingsPath?: string;
+  /** The reserved pi action bound to Alt+P, if any. Called at most once. */
+  resolveDefaultShortcutReservedAction: () => string | undefined;
+}
+
+export function createHost(): PromptsmithHost {
+  return {
+    ...resolveSettingsPaths(getAgentDir(), homedir()),
+    resolveDefaultShortcutReservedAction: () => findDefaultShortcutReservedAction(),
+  };
+}
+
+// getAgentDir() honors PI_CODING_AGENT_DIR; it is ~/.pi/agent by default. Up to 0.4.0,
+// settings always lived in ~/.pi/agent, even with PI_CODING_AGENT_DIR set.
+export function resolveSettingsPaths(
+  agentDir: string,
+  home: string
+): Pick<PromptsmithHost, "settingsPath" | "legacySettingsPath"> {
+  const settingsPath = join(agentDir, "promptsmith-settings.json");
+  const legacySettingsPath = join(home, ".pi", "agent", "promptsmith-settings.json");
+  return resolve(legacySettingsPath) === resolve(settingsPath)
+    ? { settingsPath }
+    : { settingsPath, legacySettingsPath };
+}
+
 export class PromptsmithRuntimeState {
   private settings: PromptsmithSettings = cloneSettings(DEFAULT_SETTINGS);
   private busy = false;
@@ -32,24 +65,16 @@ export class PromptsmithRuntimeState {
   private defaultShortcutReservedAction: { action: string | undefined } | undefined;
   readonly undo = new UndoManager();
 
-  private readonly settingsPath: string;
-  private readonly legacySettingsPath: string | undefined;
-
-  constructor(
-    settingsPath?: string,
-    private readonly resolveDefaultShortcutReservedAction: () => string | undefined = () =>
-      findDefaultShortcutReservedAction()
-  ) {
-    this.settingsPath = settingsPath ?? getGlobalSettingsPath();
-    this.legacySettingsPath = settingsPath === undefined ? getLegacySettingsPath() : undefined;
-  }
+  constructor(private readonly host: PromptsmithHost) {}
 
   /**
    * The reserved pi action bound to Alt+P, if any; pi then skips Promptsmith's Alt+P.
    * Resolved once from pi's keybindings so registration, status and settings agree.
    */
   getDefaultShortcutReservedAction(): string | undefined {
-    this.defaultShortcutReservedAction ??= { action: this.resolveDefaultShortcutReservedAction() };
+    this.defaultShortcutReservedAction ??= {
+      action: this.host.resolveDefaultShortcutReservedAction(),
+    };
     return this.defaultShortcutReservedAction.action;
   }
 
@@ -64,7 +89,7 @@ export class PromptsmithRuntimeState {
 
   persistSettings(settings: PromptsmithSettings): void {
     const nextSettings = cloneSettings(settings);
-    writeSettingsToDisk(this.settingsPath, nextSettings);
+    writeSettingsToDisk(this.host.settingsPath, nextSettings);
     this.replaceSettings(nextSettings);
   }
 
@@ -79,19 +104,20 @@ export class PromptsmithRuntimeState {
   }
 
   private readSettings(): ReturnType<typeof readSettingsFromDisk> {
-    const restored = readSettingsFromDisk(this.settingsPath);
-    if (!restored.missing || !this.legacySettingsPath) {
+    const { settingsPath, legacySettingsPath } = this.host;
+    const restored = readSettingsFromDisk(settingsPath);
+    if (!restored.missing || !legacySettingsPath) {
       return restored;
     }
 
     // Read-only fallback: the next save writes to the new location.
-    const legacy = readSettingsFromDisk(this.legacySettingsPath);
+    const legacy = readSettingsFromDisk(legacySettingsPath);
     if (legacy.missing || !legacy.settings) {
       return legacy.missing ? restored : legacy;
     }
     return {
       settings: legacy.settings,
-      warning: `Promptsmith loaded its settings from the old location ${this.legacySettingsPath}. Change any setting once (or move the file) to store them in ${this.settingsPath}.`,
+      warning: `Promptsmith loaded its settings from the old location ${legacySettingsPath}. Change any setting once (or move the file) to store them in ${settingsPath}.`,
     };
   }
 
@@ -134,17 +160,6 @@ export class PromptsmithRuntimeState {
   finishEnhancement(): void {
     this.busy = false;
   }
-}
-
-// getAgentDir() honors PI_CODING_AGENT_DIR; it is ~/.pi/agent by default.
-export function getGlobalSettingsPath(): string {
-  return join(getAgentDir(), "promptsmith-settings.json");
-}
-
-// Up to 0.4.0, settings always lived in ~/.pi/agent, even with PI_CODING_AGENT_DIR set.
-function getLegacySettingsPath(): string | undefined {
-  const legacyPath = join(homedir(), ".pi", "agent", "promptsmith-settings.json");
-  return resolve(legacyPath) === resolve(getGlobalSettingsPath()) ? undefined : legacyPath;
 }
 
 function readSettingsFromDisk(path: string): {

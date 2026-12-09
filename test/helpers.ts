@@ -197,10 +197,21 @@ export function createMockPi(
 export function createRuntimeState(options?: {
   defaultShortcutReservedAction?: string;
 }): PromptsmithRuntimeState {
-  return new PromptsmithRuntimeState(
+  return createRuntimeAt(
     join(mkdtempSync(join(tmpdir(), "promptsmith-test-state-")), "promptsmith-settings.json"),
-    () => options?.defaultShortcutReservedAction
+    options
   );
+}
+
+export function createRuntimeAt(
+  settingsPath: string,
+  options?: { defaultShortcutReservedAction?: string; legacySettingsPath?: string }
+): PromptsmithRuntimeState {
+  return new PromptsmithRuntimeState({
+    settingsPath,
+    ...(options?.legacySettingsPath ? { legacySettingsPath: options.legacySettingsPath } : {}),
+    resolveDefaultShortcutReservedAction: () => options?.defaultShortcutReservedAction,
+  });
 }
 
 export function createPersistedRuntimeState(

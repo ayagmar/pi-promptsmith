@@ -7,12 +7,12 @@ import { type CustomEditor } from "@earendil-works/pi-coding-agent";
 import { KeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { DEFAULT_SETTINGS, DEFAULT_SHORTCUT_KEY, EXTENSION_COMMAND } from "../src/constants.js";
 import { createPromptsmithExtension } from "../src/index.js";
-import { PromptsmithRuntimeState } from "../src/state.js";
 import { createBasePromptsmithEditor } from "../src/ui/promptsmith-editor.js";
 import {
   createCommandContext,
   createMockPi,
   createPersistedRuntimeState,
+  createRuntimeAt,
   createRuntimeState,
 } from "./helpers.js";
 
@@ -63,7 +63,7 @@ void test("session start warns when the saved settings cannot be read", async ()
   const storageDir = mkdtempSync(join(tmpdir(), "promptsmith-extension-"));
   const settingsPath = join(storageDir, "promptsmith-settings.json");
   writeFileSync(settingsPath, "{ not json", "utf8");
-  createPromptsmithExtension(harness.pi, { runtime: new PromptsmithRuntimeState(settingsPath) });
+  createPromptsmithExtension(harness.pi, { runtime: createRuntimeAt(settingsPath) });
 
   const ctx = createCommandContext();
   for (const handler of harness.events.get("session_start") ?? []) {
@@ -81,7 +81,7 @@ void test("an unreadable settings file warns once, not on every tree navigation"
   const settingsPath = join(storageDir, "promptsmith-settings.json");
   writeFileSync(settingsPath, "{ not json", "utf8");
   createPromptsmithExtension(harness.pi, {
-    runtime: new PromptsmithRuntimeState(settingsPath, () => undefined),
+    runtime: createRuntimeAt(settingsPath),
   });
 
   const ctx = createCommandContext();

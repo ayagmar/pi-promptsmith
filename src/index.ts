@@ -8,20 +8,20 @@ import {
 } from "./enhance.js";
 import { handlePromptsmithShortcut } from "./shortcut.js";
 import { formatShortcutKey, getCustomShortcutKey } from "./shortcut-key.js";
-import { PromptsmithRuntimeState } from "./state.js";
+import { createHost, PromptsmithRuntimeState } from "./state.js";
 import { attachPromptsmithShortcut, createBasePromptsmithEditor } from "./ui/promptsmith-editor.js";
 import { openSettingsUi } from "./ui/settings.js";
 import { refreshStatusLine } from "./ui/status.js";
 
 export default function promptsmithExtension(pi: ExtensionAPI): void {
-  createPromptsmithExtension(pi);
+  createPromptsmithExtension(pi, { runtime: new PromptsmithRuntimeState(createHost()) });
 }
 
 export function createPromptsmithExtension(
   pi: ExtensionAPI,
-  options?: { completeFn?: CompleteFn; runtime?: PromptsmithRuntimeState }
+  options: { runtime: PromptsmithRuntimeState; completeFn?: CompleteFn }
 ): void {
-  const runtime = options?.runtime ?? new PromptsmithRuntimeState();
+  const { runtime } = options;
   let ownsEditorComponent = false;
   let previousEditorFactory: ReturnType<ExtensionContext["ui"]["getEditorComponent"]>;
   let installedCustomShortcutKey: string | undefined;
@@ -29,7 +29,7 @@ export function createPromptsmithExtension(
   let lastSettingsWarning: string | undefined;
 
   const resolveCompleteFn = (ctx: ExtensionContext): CompleteFn =>
-    options?.completeFn ?? createModelRegistryCompleteFn(ctx.modelRegistry);
+    options.completeFn ?? createModelRegistryCompleteFn(ctx.modelRegistry);
 
   const clearEditorComponent = (ctx: ExtensionContext): void => {
     installedCustomShortcutKey = undefined;
