@@ -347,7 +347,7 @@ void test("literal paste-marker text is enhanced as written, without reading the
     },
     exec: (command) => {
       execCalls.push(command);
-      return Promise.resolve({ stdout: "unrelated clipboard", stderr: "", code: 0, killed: false });
+      return Promise.resolve({ stdout: "unrelated clipboard", stderr: "", code: 0, killed: false, truncated: false });
     },
     sendUserMessage: () => undefined,
     refreshStatus: () => undefined,

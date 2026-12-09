@@ -176,7 +176,7 @@ export function createMockPi(): MockPiHarness {
     ) => {
       userMessages.push({ content, options });
     },
-    exec: () => Promise.resolve({ stdout: "", stderr: "", code: 0, killed: false }),
+    exec: () => Promise.resolve({ stdout: "", stderr: "", code: 0, killed: false, truncated: false }),
   } as unknown as ExtensionAPI;
 
   return { pi, commands, shortcuts, events, userMessages };
