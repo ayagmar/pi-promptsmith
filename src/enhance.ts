@@ -711,9 +711,12 @@ export function buildEnhancerModeLabel(
         ? `${settings.fixedEnhancerModel.provider}/${settings.fixedEnhancerModel.id}`
         : "fixed (unconfigured)";
     case "family-linked": {
-      const gpt = settings.familyEnhancerModels?.gpt;
-      const claude = settings.familyEnhancerModels?.claude;
-      return `family-linked (${gpt ? `${gpt.provider}/${gpt.id}` : "gpt:unset"}; ${claude ? `${claude.provider}/${claude.id}` : "claude:unset"})`;
+      const { gpt, claude, gemini } = settings.familyEnhancerModels ?? {};
+      return `family-linked (${[
+        gpt ? `${gpt.provider}/${gpt.id}` : "gpt:unset",
+        claude ? `${claude.provider}/${claude.id}` : "claude:unset",
+        ...(gemini ? [`${gemini.provider}/${gemini.id}`] : []),
+      ].join("; ")})`;
     }
   }
 }
